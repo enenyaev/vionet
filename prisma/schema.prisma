@@ -1,0 +1,360 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  DIRECTOR
+  MANAGER
+  ENGINEER
+  WAREHOUSE
+  MASTER
+}
+
+enum OrderStatus {
+  DRAFT
+  CONFIRMED
+  IN_PRODUCTION
+  ASSEMBLY
+  READY
+  SHIPPED
+  CANCELLED
+}
+
+enum ProductionStage {
+  LASER1
+  LASER2
+  KPP
+  BEND
+  WELD
+  PAINT_HANG
+  PAINT_SPRAY
+  ASSEMBLY
+  DONE
+}
+
+enum TaskStatus {
+  QUEUED
+  IN_PROGRESS
+  DONE
+}
+
+enum PartRoute {
+  AUTO
+  LASER1
+  LASER2
+  KPP
+}
+
+enum StockKind {
+  METAL
+  PAINT
+  HARDWARE
+}
+
+enum MoveType {
+  RECEIPT
+  RESERVE
+  UNRESERVE
+  ISSUE
+  SCRAP
+}
+
+enum NotifyEvent {
+  NEW_ORDER
+  MATERIAL_SHORTAGE
+  STAGE_DELAY
+  READY_TO_SHIP
+  TEST
+}
+
+model User {
+  id           String   @id @default(cuid())
+  login        String   @unique
+  passwordHash String
+  name         String
+  role         Role
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  timeLogs     TimeLog[]
+  comments     OrderComment[]
+}
+
+model Client {
+  id        String   @id @default(cuid())
+  name      String
+  inn       String?
+  phone     String?
+  email     String?
+  comment   String?
+  createdAt DateTime @default(now())
+  orders    Order[]
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  dimensions  String
+  material    String
+  ral         String
+  paintKg     Float    @default(0)
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  parts       Part[]
+  assemblyOps AssemblyOp[]
+  hardware    HardwareItem[]
+  orderItems  OrderItem[]
+  attachments Attachment[]
+}
+
+model Part {
+  id              String    @id @default(cuid())
+  productId       String
+  product         Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  code            String
+  name            String
+  material        String
+  thicknessMm     Float
+  qtyPerProduct   Float
+  dxfFile         String?
+  widthMm         Float
+  heightMm        Float
+  blankAreaM2     Float
+  netAreaM2       Float
+  cutLengthM      Float
+  closedContours  Int       @default(0)
+  openCuts        Int       @default(0)
+  pierces         Int       @default(0)
+  bends           Int       @default(0)
+  paintAreaM2     Float
+  inCalc          Boolean   @default(true)
+  route           PartRoute @default(AUTO)
+  notes           String?
+  sortOrder       Int       @default(0)
+}
+
+model AssemblyOp {
+  id          String  @id @default(cuid())
+  productId   String
+  product     Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  seq         Int
+  name        String
+  basis       String?
+  qty         Float
+  unit        String
+  normMin     Float
+}
+
+model HardwareItem {
+  id          String  @id @default(cuid())
+  productId   String
+  product     Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name        String
+  unit        String
+  qtyKd       Float?
+  qtyFact     Float?
+  price       Float   @default(0)
+  comment     String?
+  stockSku    String?
+}
+
+model Order {
+  id          String      @id @default(cuid())
+  number      String      @unique
+  clientId    String
+  client      Client      @relation(fields: [clientId], references: [id])
+  invoice1c   String?
+  dueDate     DateTime?
+  status      OrderStatus @default(DRAFT)
+  stage       ProductionStage @default(LASER1)
+  comment     String?
+  launchedAt  DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  items       OrderItem[]
+  comments    OrderComment[]
+  attachments Attachment[]
+  tasks       ProductionTask[]
+  timeLogs    TimeLog[]
+  moves       StockMove[]
+}
+
+model OrderItem {
+  id         String  @id @default(cuid())
+  orderId    String
+  order      Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product @relation(fields: [productId], references: [id])
+  qty        Int
+  salePrice  Float   @default(0)
+}
+
+model OrderComment {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  text      String
+  createdAt DateTime @default(now())
+}
+
+model Attachment {
+  id        String   @id @default(cuid())
+  orderId   String?
+  order     Order?   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  filename  String
+  path      String
+  mime      String?
+  createdAt DateTime @default(now())
+}
+
+model ProductionTask {
+  id          String          @id @default(cuid())
+  orderId     String
+  order       Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  stage       ProductionStage
+  title       String
+  status      TaskStatus      @default(QUEUED)
+  planMin     Float           @default(0)
+  factMin     Float?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  assignee    String?
+  notes       String?
+}
+
+model TimeLog {
+  id          String          @id @default(cuid())
+  orderId     String?
+  order       Order?          @relation(fields: [orderId], references: [id])
+  userId      String
+  user        User            @relation(fields: [userId], references: [id])
+  stage       ProductionStage
+  machine     String?
+  partCode    String?
+  operation   String?
+  qty         Float?
+  thicknessMm Float?
+  cutLengthM  Float?
+  pierces     Int?
+  bends       Int?
+  paintAreaM2 Float?
+  planMin     Float?
+  factMin     Float
+  startedAt   DateTime?
+  endedAt     DateTime?
+  comment     String?
+  appliedAsNorm Boolean       @default(false)
+  createdAt   DateTime        @default(now())
+}
+
+model StockItem {
+  id          String    @id @default(cuid())
+  sku         String    @unique
+  kind        StockKind
+  name        String
+  unit        String
+  grade       String?
+  thicknessMm Float?
+  format      String?
+  ral         String?
+  qty         Float     @default(0)
+  reserved    Float     @default(0)
+  price       Float     @default(0)
+  minQty      Float     @default(0)
+  moves       StockMove[]
+}
+
+model StockMove {
+  id        String    @id @default(cuid())
+  itemId    String
+  item      StockItem @relation(fields: [itemId], references: [id])
+  orderId   String?
+  order     Order?    @relation(fields: [orderId], references: [id])
+  type      MoveType
+  qty       Float
+  comment   String?
+  createdAt DateTime  @default(now())
+}
+
+model Settings {
+  id                    String  @id @default("main")
+  correction            Float   @default(1)
+  shiftHours            Float   @default(8)
+  scrapPct              Float   @default(12)
+  overheadPct           Float   @default(18)
+  metalDensity          Float   @default(7.85)
+  paintKgPerM2          Float   @default(0.15)
+  kppShare              Float   @default(0)
+  kppExtraMin           Float   @default(0)
+  weldMinPerProduct     Float   @default(40)
+  paintHangShare        Float   @default(0.25)
+  paintHangPeople       Int     @default(2)
+  paintSprayPeople      Int     @default(1)
+  paintMinPerM2         Float   @default(4)
+  colorChangeMin        Float   @default(25)
+  bendSec               Float   @default(18)
+  bendPlaceSec          Float   @default(15)
+  bendLargeCoeff        Float   @default(1.65)
+  bendLargeThresholdMm  Float   @default(1000)
+  laser1Count           Int     @default(1)
+  laser2Count           Int     @default(1)
+  kppCount              Int     @default(1)
+  bendCount             Int     @default(2)
+  weldCount             Int     @default(1)
+  paintPosts            Int     @default(1)
+  assemblyPosts         Int     @default(1)
+  assemblyPeople        Int     @default(1)
+  laserPeople           Int     @default(1)
+  kppPeople             Int     @default(1)
+  bendPeople            Int     @default(1)
+  weldPeople            Int     @default(1)
+  setupLaserMin         Float   @default(15)
+  setupKppMin           Float   @default(10)
+  setupBendMin          Float   @default(12)
+  setupWeldMin          Float   @default(10)
+  setupPaintMin         Float   @default(20)
+  setupAssemblyMin      Float   @default(10)
+  rateLaser             Float   @default(450)
+  rateKpp               Float   @default(420)
+  rateBend              Float   @default(450)
+  rateWeld              Float   @default(500)
+  ratePaint             Float   @default(480)
+  rateAssembly          Float   @default(430)
+  laser1ThickMaxMm      Float   @default(1.5)
+  telegramToken         String?
+  telegramChatId        String?
+  notifyNewOrder        Boolean @default(true)
+  notifyShortage        Boolean @default(true)
+  notifyDelay           Boolean @default(true)
+  notifyReady           Boolean @default(true)
+}
+
+model LaserNorm {
+  id          String @id @default(cuid())
+  machine     String
+  thicknessMm Float
+  speedMPerMin Float
+  pierceSec   Float
+
+  @@unique([machine, thicknessMm])
+}
+
+model NotificationLog {
+  id        String      @id @default(cuid())
+  event     NotifyEvent
+  title     String
+  body      String
+  status    String
+  error     String?
+  createdAt DateTime    @default(now())
+}

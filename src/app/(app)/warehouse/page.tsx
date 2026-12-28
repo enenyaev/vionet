@@ -1,0 +1,114 @@
+import { prisma } from "@/lib/prisma";
+import { receiptAction, scrapAction } from "@/app/actions";
+import { getSession, canWarehouse } from "@/lib/auth";
+import { activeShortages } from "@/lib/planning";
+import { PageTitle } from "@/components/ui";
+import { money, num } from "@/lib/format";
+
+export default async function WarehousePage() {
+  const user = await getSession();
+  const [items, moves, shortages] = await Promise.all([
+    prisma.stockItem.findMany({ orderBy: [{ kind: "asc" }, { name: "asc" }] }),
+    prisma.stockMove.findMany({ include: { item: true }, orderBy: { createdAt: "desc" }, take: 20 }),
+    activeShortages(),
+  ]);
+  const canEdit = Boolean(user && canWarehouse(user.role));
+  return (
+    <div>
+      <PageTitle title="Склад" subtitle="Приход → резерв при запуске заказа → расход в изделие. Дефицит подсвечивается автоматически." />
+      {shortages.length ? (
+        <div className="card mb-4">
+          <h2 className="font-bold mb-2">Дефицит под активные заказы</h2>
+          <div className="flex flex-wrap gap-2">
+            {shortages.map((s) => (
+              <span key={s.sku} className="badge badge-bad">{s.name}: на складе {num(s.available, 2)}, нужно {num(s.qty, 2)} {s.unit}</span>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="card mb-4"><span className="badge badge-ok">Дефицита под активные заказы нет</span></div>
+      )}
+
+      <div className="card overflow-auto mb-4">
+        <table>
+          <thead>
+            <tr><th>Позиция</th><th>Тип</th><th>Остаток</th><th>Резерв</th><th>Доступно</th><th>Цена</th></tr>
+          </thead>
+          <tbody>
+            {items.map((i) => {
+              const avail = i.qty - i.reserved;
+              const low = avail < i.minQty;
+              return (
+                <tr key={i.id}>
+                  <td>{i.name}<div className="muted text-xs">{i.sku} {i.thicknessMm ? `· ${i.thicknessMm} мм` : ""} {i.format || ""} {i.ral || ""}</div></td>
+                  <td>{i.kind === "METAL" ? "металл" : i.kind === "PAINT" ? "краска" : "метизы"}</td>
+                  <td>{num(i.qty, 2)} {i.unit}</td>
+                  <td>{num(i.reserved, 2)}</td>
+                  <td className={low ? "text-[var(--bad)] font-bold" : ""}>{num(avail, 2)}</td>
+                  <td>{money(i.price)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {canEdit ? (
+        <div className="grid-2 mb-4">
+          <form action={receiptAction} className="card grid gap-3">
+            <h2 className="font-bold">Приход</h2>
+            <label>Артикул / SKU<input name="sku" required placeholder="MET-OC-15" /></label>
+            <label>Наименование<input name="name" placeholder="если новая позиция" /></label>
+            <div className="grid-2">
+              <label>Тип
+                <select name="kind" defaultValue="METAL">
+                  <option value="METAL">Металл</option>
+                  <option value="PAINT">Краска</option>
+                  <option value="HARDWARE">Метизы</option>
+                </select>
+              </label>
+              <label>Ед.<input name="unit" defaultValue="лист" /></label>
+            </div>
+            <div className="grid-2">
+              <label>Толщина, мм<input name="thicknessMm" /></label>
+              <label>Формат<input name="format" placeholder="1250×2500" /></label>
+            </div>
+            <label>RAL<input name="ral" /></label>
+            <div className="grid-2">
+              <label>Количество<input name="qty" type="number" step="0.01" required /></label>
+              <label>Цена<input name="price" type="number" step="0.01" /></label>
+            </div>
+            <button className="btn" type="submit">Оприходовать</button>
+          </form>
+          <form action={scrapAction} className="card grid gap-3">
+            <h2 className="font-bold">Списание на брак / дорезку</h2>
+            <label>SKU
+              <select name="sku">{items.map((i) => <option key={i.id} value={i.sku}>{i.name}</option>)}</select>
+            </label>
+            <label>Количество<input name="qty" type="number" step="0.01" required /></label>
+            <label>Комментарий<input name="comment" /></label>
+            <button className="btn btn-secondary" type="submit">Списать</button>
+          </form>
+        </div>
+      ) : null}
+
+      <div className="card overflow-auto">
+        <h2 className="font-bold mb-2">Последние движения</h2>
+        <table>
+          <thead><tr><th>Когда</th><th>Позиция</th><th>Тип</th><th>Кол-во</th><th>Комментарий</th></tr></thead>
+          <tbody>
+            {moves.map((m) => (
+              <tr key={m.id}>
+                <td>{m.createdAt.toLocaleString("ru-RU")}</td>
+                <td>{m.item.name}</td>
+                <td>{m.type}</td>
+                <td>{num(m.qty, 2)}</td>
+                <td>{m.comment}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
