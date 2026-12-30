@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { receiptAction, scrapAction } from "@/app/actions";
 import { getSession, canWarehouse } from "@/lib/auth";
@@ -6,9 +7,22 @@ import { PageTitle } from "@/components/ui";
 import { ShortageTable } from "@/components/ShortageTable";
 import { BulkReceipt } from "@/components/BulkReceipt";
 import { money, num } from "@/lib/format";
+import {
+  buildWarehouseStockRows,
+  kindLabel,
+  parseWarehouseView,
+  warehouseTotals,
+  warehouseViewTitle,
+} from "@/lib/warehouse-view";
 
-export default async function WarehousePage() {
+export default async function WarehousePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ view?: string }>;
+}) {
   const user = await getSession();
+  const { view: viewRaw } = await searchParams;
+  const view = parseWarehouseView(viewRaw);
   const [items, moves, coverage, drafts] = await Promise.all([
     prisma.stockItem.findMany({ orderBy: [{ kind: "asc" }, { name: "asc" }] }),
     prisma.stockMove.findMany({ include: { item: true }, orderBy: { createdAt: "desc" }, take: 20 }),
@@ -16,6 +30,8 @@ export default async function WarehousePage() {
     draftCoverage(),
   ]);
   const canEdit = Boolean(user && canWarehouse(user.role));
+  const stockRows = buildWarehouseStockRows(items, coverage.rows, view);
+  const totals = warehouseTotals(stockRows);
   const orderHint = coverage.orders.length
     ? `По умолчанию учитываются заказы в работе (подтверждён, в производстве, финальная сборка, готов к отгрузке): ${coverage.orders.map((o) => o.number).join(", ")}. Черновики, включая KROSSY-KD, в этот дефицит не входят.`
     : "Сейчас нет заказов в работе. Черновики в общий дефицит склада не входят.";
@@ -40,25 +56,77 @@ export default async function WarehousePage() {
       ) : null}
 
       <div className="card overflow-auto mb-4">
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
+          <div>
+            <h2 className="font-bold">Позиции склада</h2>
+            <p className="muted text-sm mt-1">
+              Цены указаны за единицу с НДС. В видах «Итого» и «В наличии» сумма = наличие × цена. В виде «Только дефицит» сумма = дефицит × цена.
+            </p>
+          </div>
+          <a className="btn btn-secondary" href={`/api/warehouse/export?view=${view}`}>Выгрузить в Excel</a>
+        </div>
+        <div className="flex flex-wrap gap-2 mb-3">
+          {([
+            ["all", "Итого (весь склад)"],
+            ["stock", "В наличии"],
+            ["deficit", "Только дефицит"],
+          ] as const).map(([key, label]) => (
+            <Link
+              key={key}
+              href={key === "all" ? "/warehouse" : `/warehouse?view=${key}`}
+              className={`btn ${view === key ? "" : "btn-secondary"}`}
+            >
+              {label}
+            </Link>
+          ))}
+        </div>
+        <p className="muted text-sm mb-2">{warehouseViewTitle(view)} · {stockRows.length} поз.</p>
         <table>
           <thead>
-            <tr><th>Позиция</th><th>Тип</th><th>Остаток</th><th>Резерв</th><th>Доступно</th><th>Цена</th></tr>
+            <tr>
+              <th>Наименование / артикул</th>
+              <th>Категория</th>
+              <th>Ед. изм.</th>
+              <th>Текущее наличие</th>
+              <th>Потребность</th>
+              <th>Дефицит</th>
+              <th>Цена за ед. (с НДС)</th>
+              <th>Сумма (с НДС)</th>
+            </tr>
           </thead>
           <tbody>
-            {items.map((i) => {
-              const avail = i.qty - i.reserved;
-              const low = avail < i.minQty;
-              return (
-                <tr key={i.id}>
-                  <td>{i.name}<div className="muted text-xs">{i.sku} {i.thicknessMm ? `· ${i.thicknessMm} мм` : ""} {i.format || ""} {i.ral || ""}</div></td>
-                  <td>{i.kind === "METAL" ? "металл" : i.kind === "PAINT" ? "краска" : "метизы"}</td>
-                  <td>{num(i.qty, 2)} {i.unit}</td>
-                  <td>{num(i.reserved, 2)}</td>
-                  <td className={low ? "text-[var(--bad)] font-bold" : ""}>{num(avail, 2)}</td>
-                  <td>{money(i.price)}</td>
-                </tr>
-              );
-            })}
+            {stockRows.map((row) => (
+              <tr key={row.sku} className={row.deficit > 0 ? "shortage-row" : undefined}>
+                <td>
+                  {row.name}
+                  <div className="muted text-xs">
+                    {row.sku}
+                    {row.thicknessMm ? ` · ${row.thicknessMm} мм` : ""}
+                    {row.format ? ` · ${row.format}` : ""}
+                    {row.ral ? ` · ${row.ral}` : ""}
+                  </div>
+                </td>
+                <td>{kindLabel(row.kind)}</td>
+                <td>{row.unit}</td>
+                <td>{num(row.qty, 2)}</td>
+                <td>{num(row.need, 2)}</td>
+                <td className={row.deficit > 0 ? "text-[var(--bad)] font-bold" : ""}>
+                  {row.deficit > 0 ? num(row.deficit, 2) : "—"}
+                </td>
+                <td>{money(row.price)}</td>
+                <td>{money(row.sum)}</td>
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={7}><b>Итого с НДС</b></td>
+              <td><b>{money(totals.viewSum)}</b></td>
+            </tr>
+            {view !== "deficit" ? (
+              <tr>
+                <td colSpan={7}>Сумма дефицита к закупке с НДС</td>
+                <td>{money(totals.deficitSum)}</td>
+              </tr>
+            ) : null}
           </tbody>
         </table>
       </div>
@@ -88,7 +156,7 @@ export default async function WarehousePage() {
             <label>RAL<input name="ral" /></label>
             <div className="grid-2">
               <label>Количество<input name="qty" type="number" step="0.01" required /></label>
-              <label>Цена<input name="price" type="number" step="0.01" /></label>
+              <label>Цена за ед. (с НДС)<input name="price" type="number" step="0.01" /></label>
             </div>
             <button className="btn" type="submit">Оприходовать</button>
           </form>
