@@ -4,6 +4,7 @@ import { getSession, canWarehouse } from "@/lib/auth";
 import { activeCoverage, draftCoverage } from "@/lib/planning";
 import { PageTitle } from "@/components/ui";
 import { ShortageTable } from "@/components/ShortageTable";
+import { BulkReceipt } from "@/components/BulkReceipt";
 import { money, num } from "@/lib/format";
 
 export default async function WarehousePage() {
@@ -61,6 +62,8 @@ export default async function WarehousePage() {
           </tbody>
         </table>
       </div>
+
+      {canEdit ? <BulkReceipt /> : null}
 
       {canEdit ? (
         <div className="grid-2 mb-4">
