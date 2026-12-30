@@ -106,6 +106,39 @@ td .badge, .nowrap { white-space: nowrap; }
 .shortage-row { background: #f8e4e4; }
 .shortage-row td { border-bottom-color: #e4bcbc; }
 .selected-row { background: #efe8dc; }
+.combo { position: relative; }
+.combo-list {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 280px;
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(29, 36, 44, 0.08);
+}
+.combo-option {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--ink);
+}
+.combo-option:hover,
+.combo-option.is-active { background: #efe8dc; }
+.combo-empty { padding: 8px 10px; }
+
 .grid-2 { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid-3 { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid-4 { display: grid; gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); }

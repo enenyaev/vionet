@@ -44,6 +44,7 @@ export default async function WarehousePage({
         rows={coverage.rows}
         needLabel="Потребность заказов в работе"
         emptyText="Нет потребности заказов в работе в материалах."
+        exportHref="/api/warehouse/export?view=deficit-in-work"
       />
       {drafts.orders.length ? (
         <ShortageTable
@@ -52,6 +53,7 @@ export default async function WarehousePage({
           rows={drafts.rows}
           needLabel="Потребность черновиков"
           emptyText="У черновиков нет рассчитанной потребности в материалах."
+          exportHref="/api/warehouse/export?view=deficit-drafts"
         />
       ) : null}
 
