@@ -9,13 +9,22 @@ import {
   launchOrderAction,
   uploadOrderFileAction,
 } from "@/app/actions";
-import { planOrder, orderShortages } from "@/lib/planning";
+import { planOrder, orderCoverage } from "@/lib/planning";
 import { PageTitle } from "@/components/ui";
-import { dateRu, dtRu, money, num, STAGE_LABEL, STATUS_LABEL, TASK_LABEL } from "@/lib/format";
+import { dateRu, dtRu, money, num, STATUS_LABEL, TASK_LABEL } from "@/lib/format";
 import { FilePick } from "@/components/FilePick";
+import { OrderEditForm } from "@/components/OrderEditForm";
+import { ShortageTable } from "@/components/ShortageTable";
 
-export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function OrderDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ error?: string; saved?: string }>;
+}) {
   const { id } = await params;
+  const { error, saved } = await searchParams;
   const user = await getSession();
   const packed = await prisma.order.findUnique({
     where: { id },
@@ -28,7 +37,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (!packed) notFound();
   const planned = await planOrder(packed.id);
   const { order, itemPlans, plan, cost, settings } = planned;
-  const shortages = await orderShortages(order.id);
+  const coverage = await orderCoverage(order.id);
+  const canEdit = Boolean(user && canEditOrders(user.role));
+  const clients = canEdit ? await prisma.client.findMany({ orderBy: { name: "asc" } }) : [];
   const matchedQty = order.items.reduce((s, i) => s + i.qty, 0);
   const pendingQty = order.pendingItems.reduce((s, i) => s + i.qty, 0);
   const partsCount = itemPlans.reduce((s, x) => s + x.planned.plan.partsCount * x.item.qty, 0);
@@ -45,8 +56,23 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     <div>
       <PageTitle
         title={order.number}
-        subtitle={`${order.client.name} · ${STATUS_LABEL[order.status]} · ${STAGE_LABEL[order.stage]}`}
+        subtitle={`${order.client.name} · ${STATUS_LABEL[order.status]}`}
+        actions={canEdit ? <Link className="btn btn-secondary" href={`/orders/${order.id}/edit`}>Редактировать заказ</Link> : null}
       />
+      {saved ? <div className="badge badge-ok mb-4">Изменения сохранены</div> : null}
+      {error ? <div className="badge badge-bad mb-4">{error}</div> : null}
+      {canEdit ? (
+        <OrderEditForm
+          order={order}
+          clients={clients}
+          items={itemPlans.map(({ item }) => ({
+            id: item.id,
+            qty: item.qty,
+            salePrice: item.salePrice,
+            product: { code: item.product.code, name: item.product.name },
+          }))}
+        />
+      ) : null}
       <div className="grid-3 mb-4">
         <div className="card"><div className="muted">Счёт / заказ в 1С</div><b>{order.invoice1c || "не указан"}</b></div>
         <div className="card"><div className="muted">Срок отгрузки</div><b>{dateRu(order.dueDate)}</b></div>
@@ -64,14 +90,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         </div>
       ) : null}
 
-      {shortages.length ? (
-        <div className="card mb-4">
-          <h2 className="font-bold mb-2">Дефицит под этот заказ</h2>
-          {shortages.map((s) => (
-            <div key={s.sku} className="badge badge-bad mr-2 mb-2">{s.name}: −{num(s.deficit, 2)} {s.unit}</div>
-          ))}
-        </div>
-      ) : null}
+      <ShortageTable
+        title="Дефицит материалов по заказу"
+        hint="Потребность считается по изделиям с КД. Позиции «ожидают КД» в металл и склад не входят. Наличие — доступный остаток с учётом резерва других заказов."
+        rows={coverage}
+        needLabel="Потребность по заказу"
+        emptyText="По этому заказу нет рассчитанной потребности в материалах."
+      />
 
       {itemPlans.length ? (
         <div className="grid-2 mb-4">
@@ -121,7 +146,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <tr key={item.id}>
                 <td>
                   <Link href={`/products/${item.productId}`}>{item.product.name}</Link>
-                  <div className="muted text-xs">{item.product.code}</div>
+                  <div className="muted text-xs">Артикул {item.product.code}</div>
                 </td>
                 <td>{num(item.qty, 0)}</td>
                 <td className="muted text-sm">{item.sourceNote || "—"}</td>

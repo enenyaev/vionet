@@ -18,25 +18,40 @@ export type Shortage = NeedLine & {
   deficit: number;
 };
 
+export type CoverageRow = Shortage & {
+  ok: boolean;
+};
+
 export function available(item: StockSnapshot): number {
   return item.qty - item.reserved;
 }
 
-export function findShortages(need: NeedLine[], stock: StockSnapshot[]): Shortage[] {
+export function coverageRows(need: NeedLine[], stock: StockSnapshot[]): CoverageRow[] {
   const map = new Map(stock.map((s) => [s.sku, s]));
-  const out: Shortage[] = [];
-  for (const n of need) {
+  return need.map((n) => {
     const item = map.get(n.sku);
     const avail = item ? available(item) : 0;
-    if (avail + 1e-9 < n.qty) {
-      out.push({
-        ...n,
-        available: avail,
-        deficit: n.qty - avail,
-      });
-    }
-  }
-  return out;
+    const deficit = Math.max(0, n.qty - avail);
+    return {
+      ...n,
+      available: avail,
+      deficit,
+      ok: avail + 1e-9 >= n.qty,
+    };
+  });
+}
+
+export function findShortages(need: NeedLine[], stock: StockSnapshot[]): Shortage[] {
+  return coverageRows(need, stock)
+    .filter((row) => !row.ok)
+    .map((row) => ({
+      sku: row.sku,
+      name: row.name,
+      qty: row.qty,
+      unit: row.unit,
+      available: row.available,
+      deficit: row.deficit,
+    }));
 }
 
 export function applyReserve(

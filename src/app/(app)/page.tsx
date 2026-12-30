@@ -1,54 +1,122 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { getSession, canSeeCost } from "@/lib/auth";
-import { activeShortages, planProduct } from "@/lib/planning";
+import { activeCoverage, draftCoverage, draftShopLoad, inWorkShopLoad } from "@/lib/planning";
+import { IN_WORK_STATUSES } from "@/lib/order-status";
 import { PageTitle, Stat } from "@/components/ui";
-import { money, num, STATUS_LABEL } from "@/lib/format";
+import { ShortageTable } from "@/components/ShortageTable";
+import { num, STATUS_LABEL } from "@/lib/format";
 
 export default async function DashboardPage() {
-  const user = await getSession();
-  const [orders, tasks, shortages, product] = await Promise.all([
+  const [orders, tasks, coverage, draftStock, inWork, drafts] = await Promise.all([
     prisma.order.findMany({ include: { client: true, items: true }, orderBy: { createdAt: "desc" } }),
-    prisma.productionTask.findMany({ where: { status: { not: "DONE" } } }),
-    activeShortages(),
-    prisma.product.findUnique({ where: { code: "Shkaf_1400_700_650" } }),
+    prisma.productionTask.count({
+      where: {
+        status: { not: "DONE" },
+        order: { status: { in: [...IN_WORK_STATUSES] } },
+      },
+    }),
+    activeCoverage(),
+    draftCoverage(),
+    inWorkShopLoad(),
+    draftShopLoad(),
   ]);
-  const plan = product ? await planProduct(product.id, 1, 86500) : null;
-  const active = orders.filter((o) => !["SHIPPED", "CANCELLED"].includes(o.status));
+  const shortages = coverage.rows.filter((row) => !row.ok);
+  const draftShortages = draftStock.rows.filter((row) => !row.ok);
+  const inWorkHint = inWork.orders.length
+    ? inWork.orders.map((o) => o.number).join(", ")
+    : "нет заказов в работе";
 
   return (
     <div>
       <PageTitle
         title="Сводка цеха"
-        subtitle="Производство и финальная сборка считаются раздельно. Узкое место — только внутри производства."
+        subtitle="Загрузка и дефицит считаются по заказам в работе. Черновики и просчёты показаны отдельно."
       />
       <div className="grid-4 mb-5">
-        <Stat label="Активные заказы" value={active.length} />
-        <Stat label="Задачи в очереди" value={tasks.length} />
-        <Stat label="Дефицит позиций" value={shortages.length} hint={shortages.length ? "под активные заказы" : "склад закрывает потребность"} />
-        {plan && user && canSeeCost(user.role) ? (
-          <Stat label="Себестоимость шкафа" value={money(plan.cost.unitCost)} hint={`маржа ${num(plan.cost.marginPct, 1)}% при цене 86 500 ₽`} />
-        ) : (
-          <Stat label="Узкое место" value={plan?.plan.bottleneckName ?? "—"} hint={plan ? `${num(plan.plan.bottleneckHours, 2)} ч на шкаф` : ""} />
-        )}
+        <Stat label="В работе" value={inWork.orders.length} hint={inWorkHint} />
+        <Stat
+          label="Черновики / просчёты"
+          value={drafts.orders.length}
+          hint={drafts.orders.length ? drafts.orders.map((o) => o.number).join(", ") : "черновиков нет"}
+        />
+        <Stat label="Задачи в очереди" value={tasks} hint="только по заказам в работе" />
+        <Stat
+          label="Дефицит позиций"
+          value={shortages.length}
+          hint={shortages.length ? "под заказы в работе" : "склад закрывает заказы в работе"}
+        />
       </div>
 
-      {plan ? (
+      {inWork.plan ? (
         <div className="grid-2 mb-5">
           <div className="card">
-            <h2 className="font-bold mb-2">Итого производство, 1 шкаф</h2>
-            <p>Человеко-часы: <b>{num(plan.plan.productionManHours, 2)}</b></p>
-            <p>Календарное время суммы участков: <b>{num(plan.plan.productionTotal.calendarHours, 2)} ч</b></p>
-            <p>Узкое место: <span className="badge badge-warn">{plan.plan.bottleneckName}</span></p>
-            <p className="muted mt-2">Шкафов за смену по узкому месту: {num(plan.plan.productsPerShift, 1)}</p>
+            <h2 className="font-bold mb-2">Итого производство</h2>
+            <p className="muted text-sm mb-2">По заказам в работе: {inWorkHint}</p>
+            <p>Человеко-часы: <b>{num(inWork.plan.productionManHours, 2)}</b></p>
+            <p>Календарное время суммы участков: <b>{num(inWork.plan.productionTotal.calendarHours, 2)} ч</b></p>
+            <p>Узкое место: <span className="badge badge-warn">{inWork.plan.bottleneckName}</span></p>
+            <p className="muted mt-2">Календарь узкого места: {num(inWork.plan.bottleneckHours, 2)} ч</p>
           </div>
           <div className="card">
             <h2 className="font-bold mb-2">Финальная сборка, отдельно</h2>
-            <p>Человеко-часы: <b>{num(plan.plan.assemblyManHours, 2)}</b></p>
-            <p>Календарное время: <b>{num(plan.plan.assemblyCalendarHours, 2)} ч</b> при {plan.settings.assemblyPeople} сборщ.</p>
-            <p className="muted mt-2">Справочно всего: {num(plan.plan.grandCalendarHours, 2)} ч календарных</p>
+            <p className="muted text-sm mb-2">По заказам в работе: {inWorkHint}</p>
+            <p>Человеко-часы: <b>{num(inWork.plan.assemblyManHours, 2)}</b></p>
+            <p>Календарное время: <b>{num(inWork.plan.assemblyCalendarHours, 2)} ч</b></p>
+            <p className="muted mt-2">Объём: {num(inWork.itemQty, 0)} шт.</p>
           </div>
         </div>
+      ) : (
+        <div className="card mb-5">
+          <h2 className="font-bold mb-2">Нет запущенных заказов в работе</h2>
+          <p className="muted">
+            Сейчас нет заказов со статусом «Подтверждён», «В производстве», «Финальная сборка» или «Готов к отгрузке».
+            Черновики в загрузку цеха не входят.
+          </p>
+        </div>
+      )}
+
+      <div className="card mb-5">
+        <h2 className="font-bold mb-2">Черновики / просчёты</h2>
+        {drafts.orders.length ? (
+          <>
+            <p>Черновиков: <b>{drafts.orders.length}</b> · объём {num(drafts.itemQty, 0)} шт.</p>
+            {drafts.plan ? (
+              <>
+                <p>Просчёт производства: <b>{num(drafts.plan.productionManHours, 2)}</b> чел.-ч, календарь {num(drafts.plan.productionTotal.calendarHours, 2)} ч</p>
+                <p>Просчёт финальной сборки: <b>{num(drafts.plan.assemblyManHours, 2)}</b> чел.-ч, календарь {num(drafts.plan.assemblyCalendarHours, 2)} ч</p>
+              </>
+            ) : (
+              <p className="muted">У черновиков пока нет изделий с КД для просчёта.</p>
+            )}
+            <p className="muted text-sm mt-2">
+              {drafts.orders.map((o) => o.number).join(", ")}. Эти заказы не входят в текущую загрузку цеха и в дефицит склада по умолчанию.
+            </p>
+          </>
+        ) : (
+          <p className="muted">Черновиков и просчётов сейчас нет.</p>
+        )}
+      </div>
+
+      <ShortageTable
+        title="Дефицит материалов под заказы в работе"
+        hint={
+          coverage.orders.length
+            ? `Учитываются заказы в работе: ${coverage.orders.map((o) => o.number).join(", ")}. Черновики не входят.`
+            : "Нет заказов в работе. Черновики в этот дефицит не входят."
+        }
+        rows={coverage.rows}
+        needLabel="Потребность заказов в работе"
+        emptyText="Нет потребности заказов в работе в материалах."
+      />
+
+      {draftStock.orders.length ? (
+        <ShortageTable
+          title="Просчёт дефицита по черновикам"
+          hint={`Справочно по черновикам ${draftStock.orders.map((o) => o.number).join(", ")}. На картину цеха и склада по умолчанию не влияет. Позиций с нехваткой: ${draftShortages.length}.`}
+          rows={draftStock.rows}
+          needLabel="Потребность черновиков"
+          emptyText="У черновиков нет рассчитанной потребности в материалах."
+        />
       ) : null}
 
       <div className="card overflow-auto">
