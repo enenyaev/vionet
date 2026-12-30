@@ -22,7 +22,7 @@ export default async function NewOrderPage() {
         </label>
         <label>Изделие
           <select name="productId" required>
-            {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {products.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
           </select>
         </label>
         <div className="grid-2">

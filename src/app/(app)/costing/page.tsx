@@ -27,7 +27,7 @@ export default async function CostingPage({
       <form className="card mb-4 grid-4">
         <label>Изделие
           <select name="productId" defaultValue={productId}>
-            {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {products.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
           </select>
         </label>
         <label>Партия, шт<input name="qty" type="number" defaultValue={qty} /></label>

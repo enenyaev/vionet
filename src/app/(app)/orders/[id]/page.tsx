@@ -146,7 +146,7 @@ export default async function OrderDetailPage({
               <tr key={item.id}>
                 <td>
                   <Link href={`/products/${item.productId}`}>{item.product.name}</Link>
-                  <div className="muted text-xs">{item.product.code}</div>
+                  <div className="muted text-xs">Артикул {item.product.code}</div>
                 </td>
                 <td>{num(item.qty, 0)}</td>
                 <td className="muted text-sm">{item.sourceNote || "—"}</td>

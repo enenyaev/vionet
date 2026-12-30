@@ -1,14 +1,21 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { updateAssemblyOpAction, updatePartAction, updateProductNormsAction, uploadDxfAction } from "@/app/actions";
+import { updateAssemblyOpAction, updatePartAction, updateProductAction, updateProductNormsAction, uploadDxfAction } from "@/app/actions";
 import { getSession, canEditProducts, canSeeCost } from "@/lib/auth";
 import { planProduct } from "@/lib/planning";
 import { PageTitle } from "@/components/ui";
 import { money, num, num3 } from "@/lib/format";
 import { FilePick } from "@/components/FilePick";
 
-export default async function ProductDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ProductDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ error?: string; saved?: string }>;
+}) {
   const { id } = await params;
+  const { error, saved } = await searchParams;
   const user = await getSession();
   const product = await prisma.product.findUnique({
     where: { id },
@@ -29,9 +36,57 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
     <div>
       <PageTitle
         title={product.name}
-        subtitle={`${product.code} · ${product.dimensions} · ${product.material} · ${product.ral}`}
+        subtitle={`Артикул ${product.code} · ${product.dimensions} · ${product.material} · ${product.ral}`}
       />
+      {saved ? <div className="badge badge-ok mb-4">Изделие сохранено</div> : null}
+      {error ? <div className="badge badge-bad mb-4">{error}</div> : null}
       {product.notes ? <p className="muted mb-4">{product.notes}</p> : null}
+      {editable ? (
+        <form action={updateProductAction} className="card grid gap-3 mb-4">
+          <input type="hidden" name="productId" value={product.id} />
+          <h2 className="font-bold">Редактирование изделия</h2>
+          <div className="grid-2">
+            <label>Артикул<input name="code" required defaultValue={product.code} /></label>
+            <label>Название<input name="name" required defaultValue={product.name} /></label>
+          </div>
+          <div className="grid-2">
+            <label>Габарит<input name="dimensions" defaultValue={product.dimensions} /></label>
+            <label>Материал<input name="material" defaultValue={product.material} /></label>
+          </div>
+          <div className="grid-2">
+            <label>RAL<input name="ral" defaultValue={product.ral} /></label>
+            <label>Краска, кг/изделие<input name="paintKg" type="number" step="0.01" defaultValue={product.paintKg} /></label>
+          </div>
+          <label>Примечание<textarea name="notes" rows={3} defaultValue={product.notes ?? ""} /></label>
+          <div className="grid-2">
+            <label>Сварка, мин/изд. (пусто = норма шкафа)
+              <input name="weldMinPerProduct" defaultValue={product.weldMinPerProduct ?? ""} />
+            </label>
+            <label>Запрессовка, мин/изд.
+              <input name="pressMinPerProduct" defaultValue={product.pressMinPerProduct} />
+            </label>
+          </div>
+          <div className="grid-2">
+            <label>Пометка сварки
+              <select name="weldNormEstimated" defaultValue={product.weldNormEstimated ? "1" : "0"}>
+                <option value="1">оценка, можно уточнить</option>
+                <option value="0">подтверждённая норма</option>
+              </select>
+            </label>
+            <label>Пометка сборки
+              <select name="assemblyNormEstimated" defaultValue={product.assemblyNormEstimated ? "1" : "0"}>
+                <option value="1">оценка, можно уточнить</option>
+                <option value="0">подтверждённая норма</option>
+              </select>
+            </label>
+          </div>
+          <label>Площадь покраски, если красить все детали из 08пс, м²
+            <input name="paintAreaIfAll08psM2" type="number" step="0.001" defaultValue={product.paintAreaIfAll08psM2} />
+          </label>
+          <p className="muted text-sm">Детали, DXF и позиции заказов остаются привязанными к этому изделию. Меняются только карточка и артикул.</p>
+          <button className="btn" type="submit">Сохранить изделие</button>
+        </form>
+      ) : null}
       <div className="grid-4 mb-4">
         <div className="card"><div className="muted">Деталей</div><b>{planned.plan.partsCount}</b></div>
         <div className="card"><div className="muted">Длина реза</div><b>{num(planned.plan.cutLengthM, 1)} м</b></div>

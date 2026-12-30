@@ -111,7 +111,7 @@ export function OrderEditForm({
                 <tr key={item.id}>
                   <td>
                     {item.product.name}
-                    <div className="muted text-xs">{item.product.code}</div>
+                    <div className="muted text-xs">Артикул {item.product.code}</div>
                     <input type="hidden" name="itemId" value={item.id} />
                   </td>
                   <td>

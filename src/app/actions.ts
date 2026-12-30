@@ -27,6 +27,7 @@ import {
   updateOrderRecord,
 } from "@/lib/orders";
 import { ClientDeleteError, deleteClientRecord } from "@/lib/clients";
+import { ProductUpdateError, requireUniqueProductCode, updateProductRecord } from "@/lib/products";
 import { sendTelegram } from "@/lib/telegram";
 import type { OrderStatus } from "@prisma/client";
 import type { PartRoute, ProductionStage, Role } from "@/lib/types";
@@ -482,17 +483,62 @@ export async function uploadDxfAction(form: FormData) {
 export async function createProductAction(form: FormData) {
   const user = await getSession();
   if (!user || !canEditProducts(user.role)) throw new Error("Недостаточно прав");
-  const product = await prisma.product.create({
-    data: {
-      code: str(form, "code"),
-      name: str(form, "name"),
-      dimensions: str(form, "dimensions"),
-      material: str(form, "material") || "Оцинкованная сталь",
-      ral: str(form, "ral") || "RAL 7035",
-      paintKg: num(form, "paintKg"),
-    },
-  });
-  redirect(`/products/${product.id}`);
+  let productId: string | null = null;
+  let errorMessage: string | null = null;
+  try {
+    const code = await requireUniqueProductCode(str(form, "code"));
+    const product = await prisma.product.create({
+      data: {
+        code,
+        name: str(form, "name"),
+        dimensions: str(form, "dimensions"),
+        material: str(form, "material") || "Оцинкованная сталь",
+        ral: str(form, "ral") || "RAL 7035",
+        paintKg: num(form, "paintKg"),
+        notes: str(form, "notes") || null,
+      },
+    });
+    productId = product.id;
+  } catch (error) {
+    errorMessage = error instanceof ProductUpdateError ? error.message : "Не удалось создать изделие";
+  }
+  if (errorMessage) redirect(`/products?error=${encodeURIComponent(errorMessage)}`);
+  redirect(`/products/${productId}`);
+}
+
+export async function updateProductAction(form: FormData) {
+  const user = await getSession();
+  const productId = str(form, "productId");
+  let errorMessage: string | null = null;
+  try {
+    const weldRaw = str(form, "weldMinPerProduct");
+    await updateProductRecord(
+      productId,
+      {
+        code: str(form, "code"),
+        name: str(form, "name"),
+        dimensions: str(form, "dimensions"),
+        material: str(form, "material"),
+        ral: str(form, "ral"),
+        paintKg: num(form, "paintKg"),
+        notes: str(form, "notes") || null,
+        weldMinPerProduct: weldRaw === "" ? null : num(form, "weldMinPerProduct"),
+        pressMinPerProduct: num(form, "pressMinPerProduct"),
+        weldNormEstimated: str(form, "weldNormEstimated") === "1",
+        assemblyNormEstimated: str(form, "assemblyNormEstimated") === "1",
+        paintAreaIfAll08psM2: num(form, "paintAreaIfAll08psM2"),
+      },
+      user,
+    );
+  } catch (error) {
+    errorMessage = error instanceof ProductUpdateError ? error.message : "Не удалось сохранить изделие";
+  }
+  if (errorMessage) redirect(`/products/${productId}?error=${encodeURIComponent(errorMessage)}`);
+  revalidatePath("/products");
+  revalidatePath(`/products/${productId}`);
+  revalidatePath("/orders");
+  revalidatePath("/costing");
+  redirect(`/products/${productId}?saved=1`);
 }
 
 export async function receiptAction(form: FormData) {
