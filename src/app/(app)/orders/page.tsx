@@ -29,7 +29,11 @@ export default async function OrdersPage() {
               <tr key={o.id}>
                 <td><Link href={`/orders/${o.id}`}>{o.number}</Link></td>
                 <td>{o.client.name}</td>
-                <td>{o.items.map((i) => `${i.product.code} × ${i.qty}`).join(", ")}</td>
+                <td>
+                  {o.items.length > 3
+                    ? `${o.items.length} изд. · ${o.items.reduce((s, i) => s + i.qty, 0).toLocaleString("ru-RU")} шт.`
+                    : o.items.map((i) => `${i.product.code} × ${i.qty}`).join(", ")}
+                </td>
                 <td>{o.invoice1c || "—"}</td>
                 <td>{dateRu(o.dueDate)}</td>
                 <td>{STAGE_LABEL[o.stage]}</td>

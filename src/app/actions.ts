@@ -18,7 +18,7 @@ import {
   setSessionCookie,
 } from "@/lib/auth";
 import { codeFromFilename, parseDxf, qtyFromFilename, thicknessFromFilename } from "@/lib/dxf";
-import { planProduct, orderNeed, orderShortages } from "@/lib/planning";
+import { planOrder, orderNeed, orderShortages } from "@/lib/planning";
 import { sendTelegram } from "@/lib/telegram";
 import type { PartRoute, ProductionStage, Role } from "@/lib/types";
 
@@ -156,13 +156,15 @@ export async function launchOrderAction(form: FormData) {
     });
   }
 
-  const first = order.items[0];
-  const planned = first
-    ? await planProduct(first.productId, first.qty, first.salePrice)
-    : null;
-  const laser1 = planned?.plan.partTimes.some((p) => p.laser1Min > 0);
-  const laser2 = planned?.plan.partTimes.some((p) => p.laser2Min > 0);
+  const packed = order.items.length ? await planOrder(id) : null;
+  const planned = packed;
+  const laser1 = packed?.itemPlans.some((x) => x.orderPlan.partTimes.some((p) => p.laser1Min > 0));
+  const laser2 = packed?.itemPlans.some((x) => x.orderPlan.partTimes.some((p) => p.laser2Min > 0));
   const kpp = (planned?.plan.production.find((s) => s.key === "kpp")?.baseMin ?? 0) > 0;
+  const laser2Cal = packed?.itemPlans.reduce((s, x) => {
+    const laser = x.orderPlan.production.find((sec) => sec.key === "laser");
+    return s + (x.orderPlan.partTimes.some((p) => p.laser2Min > 0) ? (laser?.calendarMin ?? 0) : 0);
+  }, 0) ?? 0;
 
   const tasks: { stage: ProductionStage; title: string; planMin: number }[] = [];
   if (laser1 !== false) {
@@ -176,7 +178,7 @@ export async function launchOrderAction(form: FormData) {
     tasks.push({
       stage: "LASER2",
       title: `${order.number}: Лазер №2 — 3 кВт`,
-      planMin: 0,
+      planMin: laser2Cal,
     });
   }
   if (kpp) {
@@ -194,7 +196,7 @@ export async function launchOrderAction(form: FormData) {
     },
     {
       stage: "WELD",
-      title: `${order.number}: Сварка и зачистка`,
+      title: `${order.number}: Сварка, запрессовка и зачистка`,
       planMin: planned?.plan.production.find((s) => s.key === "weld")?.calendarMin ?? 0,
     },
     {
@@ -318,9 +320,45 @@ export async function updatePartAction(form: FormData) {
       inCalc: str(form, "inCalc") === "1",
       route: str(form, "route") as PartRoute,
       thicknessMm: num(form, "thicknessMm"),
+      paintAreaM2: str(form, "paintAreaM2") ? num(form, "paintAreaM2") : undefined,
+      painted: str(form, "painted") ? str(form, "painted") === "1" : undefined,
     },
   });
   revalidatePath(`/products/${str(form, "productId")}`);
+}
+
+export async function updateProductNormsAction(form: FormData) {
+  const user = await getSession();
+  if (!user || !canEditProducts(user.role)) throw new Error("Недостаточно прав");
+  const productId = str(form, "productId");
+  const weldRaw = str(form, "weldMinPerProduct");
+  await prisma.product.update({
+    where: { id: productId },
+    data: {
+      weldMinPerProduct: weldRaw === "" ? null : num(form, "weldMinPerProduct"),
+      pressMinPerProduct: num(form, "pressMinPerProduct"),
+      weldNormEstimated: str(form, "weldNormEstimated") === "1",
+      assemblyNormEstimated: str(form, "assemblyNormEstimated") === "1",
+    },
+  });
+  revalidatePath(`/products/${productId}`);
+  revalidatePath("/orders");
+  revalidatePath("/costing");
+}
+
+export async function updateAssemblyOpAction(form: FormData) {
+  const user = await getSession();
+  if (!user || !canEditProducts(user.role)) throw new Error("Недостаточно прав");
+  await prisma.assemblyOp.update({
+    where: { id: str(form, "opId") },
+    data: {
+      qty: num(form, "qty", 1),
+      normMin: num(form, "normMin"),
+    },
+  });
+  revalidatePath(`/products/${str(form, "productId")}`);
+  revalidatePath("/orders");
+  revalidatePath("/costing");
 }
 
 export async function uploadDxfAction(form: FormData) {

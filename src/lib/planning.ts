@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
-import { calculatePlan } from "./calc";
-import { calculateCost } from "./cost";
+import { calculatePlan, combineOrderPlans } from "./calc";
+import { calculateCost, type CostBreakdown } from "./cost";
 import { findShortages, sheetsNeeded, type NeedLine } from "./warehouse";
 import type { CalcPart, CalcSettings, HardwareInput, LaserNormRow } from "./types";
 import type { Part, Settings } from "@prisma/client";
@@ -23,6 +23,7 @@ export function toCalcPart(p: Part): CalcPart {
     pierces: p.pierces,
     bends: p.bends,
     paintAreaM2: p.paintAreaM2,
+    paintAreaIfAll08psM2: p.paintAreaIfAll08psM2,
     inCalc: p.inCalc,
     route: p.route,
   };
@@ -67,9 +68,12 @@ export async function planProduct(productId: string, batchQty: number, salePrice
     batchQty,
     settings: calcSettings,
     laserNorms,
+    weldMinPerProduct: product.weldMinPerProduct,
+    pressMinPerProduct: product.pressMinPerProduct,
   });
+  const paintRal = product.ral.includes("7035") ? "RAL 7035" : product.ral;
   const paint = await prisma.stockItem.findFirst({
-    where: { kind: "PAINT", ral: product.ral },
+    where: { kind: "PAINT", ral: paintRal },
   });
   const metals = await prisma.stockItem.findMany({ where: { kind: "METAL" } });
   const hardware: HardwareInput[] = product.hardware.map((h) => ({
@@ -108,6 +112,29 @@ export function sheetArea(format?: string | null) {
   return (Number(m[1]) * Number(m[2])) / 1e6;
 }
 
+function metalFamily(material: string): "08ps" | "oc" | "other" {
+  const m = material.toLowerCase();
+  if (m.includes("08пс") || m.includes("08ps")) return "08ps";
+  if (m.includes("оц") || m.includes("оцинк")) return "oc";
+  return "other";
+}
+
+function findMetalStock(
+  stock: { kind: string; sku: string; name: string; grade: string | null; thicknessMm: number | null; format: string | null; unit: string }[],
+  thicknessMm: number,
+  material: string,
+) {
+  const family = metalFamily(material);
+  const sameTh = stock.filter((s) => s.kind === "METAL" && s.thicknessMm === thicknessMm);
+  const byFamily = sameTh.find((s) => {
+    const hay = `${s.grade ?? ""} ${s.name}`.toLowerCase();
+    if (family === "08ps") return hay.includes("08");
+    if (family === "oc") return hay.includes("оц");
+    return false;
+  });
+  return byFamily ?? sameTh[0] ?? stock.find((s) => s.kind === "METAL");
+}
+
 export async function materialNeed(productId: string, qty: number): Promise<NeedLine[]> {
   const product = await prisma.product.findUniqueOrThrow({
     where: { id: productId },
@@ -117,28 +144,34 @@ export async function materialNeed(productId: string, qty: number): Promise<Need
   const stock = await prisma.stockItem.findMany();
   const need: NeedLine[] = [];
 
-  const byTh = new Map<number, number>();
+  const byKey = new Map<string, { thicknessMm: number; material: string; area: number }>();
   for (const p of product.parts.filter((x) => x.inCalc)) {
-    byTh.set(
-      p.thicknessMm,
-      (byTh.get(p.thicknessMm) ?? 0) + p.blankAreaM2 * p.qtyPerProduct * qty,
-    );
+    const key = `${p.thicknessMm}|${metalFamily(p.material)}`;
+    const prev = byKey.get(key);
+    const area = p.blankAreaM2 * p.qtyPerProduct * qty;
+    if (prev) prev.area += area;
+    else byKey.set(key, { thicknessMm: p.thicknessMm, material: p.material, area });
   }
-  for (const [th, area] of byTh) {
-    const item =
-      stock.find((s) => s.kind === "METAL" && s.thicknessMm === th) ??
-      stock.find((s) => s.kind === "METAL");
+  for (const row of byKey.values()) {
+    const item = findMetalStock(stock, row.thicknessMm, row.material);
     if (!item) continue;
-    const sheets = sheetsNeeded(area, sheetArea(item.format), settings.scrapPct);
+    const sheets = sheetsNeeded(row.area, sheetArea(item.format), settings.scrapPct);
     need.push({ sku: item.sku, name: item.name, qty: sheets, unit: item.unit });
   }
 
-  const paint = stock.find((s) => s.kind === "PAINT" && s.ral === product.ral);
-  if (paint) {
+  const paintRal = product.ral.includes("7035") ? "RAL 7035" : product.ral;
+  const paint = stock.find((s) => s.kind === "PAINT" && s.ral === paintRal);
+  const paintKg =
+    product.paintKg > 0
+      ? product.paintKg
+      : product.parts
+          .filter((p) => p.inCalc)
+          .reduce((s, p) => s + p.paintAreaM2 * p.qtyPerProduct, 0) * settings.paintKgPerM2;
+  if (paint && paintKg > 0) {
     need.push({
       sku: paint.sku,
       name: paint.name,
-      qty: product.paintKg * qty,
+      qty: paintKg * qty,
       unit: paint.unit,
     });
   }
@@ -153,6 +186,86 @@ export async function materialNeed(productId: string, qty: number): Promise<Need
     need.push({ sku: item.sku, name: item.name, qty: q, unit: item.unit });
   }
   return need;
+}
+
+export async function planOrder(orderId: string) {
+  const order = await prisma.order.findUniqueOrThrow({
+    where: { id: orderId },
+    include: {
+      client: true,
+      items: { include: { product: true }, orderBy: { product: { code: "asc" } } },
+      pendingItems: { orderBy: { sortOrder: "asc" } },
+    },
+  });
+  const { settings, calcSettings, laserNorms } = await loadNorms();
+  const itemPlans = [];
+  for (const item of order.items) {
+    const planned = await planProduct(item.productId, item.qty, item.salePrice);
+    const orderPlan = calculatePlan({
+      parts: planned.product.parts.map(toCalcPart),
+      ops: planned.product.assemblyOps.map((o) => ({
+        seq: o.seq,
+        name: o.name,
+        qty: o.qty,
+        unit: o.unit,
+        normMin: o.normMin,
+      })),
+      batchQty: item.qty,
+      settings: calcSettings,
+      laserNorms,
+      weldMinPerProduct: planned.product.weldMinPerProduct,
+      pressMinPerProduct: planned.product.pressMinPerProduct,
+      applyPaintSetup: false,
+    });
+    itemPlans.push({ item, planned, orderPlan });
+  }
+  const combined =
+    itemPlans.length === 1
+      ? itemPlans[0].planned.plan
+      : combineOrderPlans(
+          itemPlans.map((x) => ({ plan: x.orderPlan, qty: x.item.qty })),
+          calcSettings,
+        );
+  const cost = sumCosts(
+    itemPlans.map((x) => x.planned.cost),
+    itemPlans.map((x) => x.item.qty),
+  );
+  return { order, itemPlans, plan: combined, cost, settings };
+}
+
+function sumCosts(rows: CostBreakdown[], qtys: number[]): CostBreakdown {
+  const total: CostBreakdown = {
+    metalKg: 0,
+    metalCost: 0,
+    paintKg: 0,
+    paintCost: 0,
+    hardwareCost: 0,
+    productionLabor: 0,
+    assemblyLabor: 0,
+    overhead: 0,
+    unitCost: 0,
+    batchCost: 0,
+    salePrice: 0,
+    margin: 0,
+    marginPct: 0,
+  };
+  let saleBatch = 0;
+  rows.forEach((c, i) => {
+    total.metalKg += c.metalKg;
+    total.metalCost += c.metalCost;
+    total.paintKg += c.paintKg;
+    total.paintCost += c.paintCost;
+    total.hardwareCost += c.hardwareCost;
+    total.productionLabor += c.productionLabor;
+    total.assemblyLabor += c.assemblyLabor;
+    total.overhead += c.overhead;
+    total.batchCost += c.batchCost;
+    saleBatch += c.salePrice * (qtys[i] ?? 0);
+  });
+  total.salePrice = saleBatch;
+  total.margin = saleBatch - total.batchCost;
+  total.marginPct = saleBatch > 0 ? (total.margin / saleBatch) * 100 : 0;
+  return total;
 }
 
 export async function orderNeed(orderId: string) {
