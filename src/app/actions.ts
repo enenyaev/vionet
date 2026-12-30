@@ -19,7 +19,15 @@ import {
 } from "@/lib/auth";
 import { codeFromFilename, parseDxf, qtyFromFilename, thicknessFromFilename } from "@/lib/dxf";
 import { planOrder, orderNeed, orderShortages } from "@/lib/planning";
+import {
+  isOrderStatus,
+  OrderUpdateError,
+  parseDueDate,
+  requireExistingClient,
+  updateOrderRecord,
+} from "@/lib/orders";
 import { sendTelegram } from "@/lib/telegram";
+import type { OrderStatus } from "@prisma/client";
 import type { PartRoute, ProductionStage, Role } from "@/lib/types";
 
 function num(form: FormData, key: string, fallback = 0) {
@@ -75,10 +83,11 @@ export async function createOrderAction(form: FormData) {
   const count = await prisma.order.count();
   const number = str(form, "number") || `З-2026-${String(count + 16).padStart(3, "0")}`;
   const due = str(form, "dueDate");
+  const client = await requireExistingClient(str(form, "clientId"));
   const order = await prisma.order.create({
     data: {
       number,
-      clientId: str(form, "clientId"),
+      clientId: client.id,
       invoice1c: str(form, "invoice1c") || null,
       dueDate: due ? new Date(due) : null,
       comment: str(form, "comment") || null,
@@ -96,6 +105,42 @@ export async function createOrderAction(form: FormData) {
   });
   revalidatePath("/orders");
   redirect(`/orders/${order.id}`);
+}
+
+export async function updateOrderAction(form: FormData) {
+  const user = await getSession();
+  const orderId = str(form, "orderId");
+  let errorMessage: string | null = null;
+  try {
+    const statusRaw = str(form, "status");
+    const itemIds = form.getAll("itemId").map((v) => String(v));
+    await updateOrderRecord(
+      orderId,
+      {
+        number: str(form, "number"),
+        clientId: str(form, "clientId"),
+        invoice1c: str(form, "invoice1c") || null,
+        dueDate: parseDueDate(str(form, "dueDate") || null),
+        comment: str(form, "comment") || null,
+        status: statusRaw && isOrderStatus(statusRaw) ? (statusRaw as OrderStatus) : undefined,
+        items: itemIds.map((id) => ({
+          id,
+          qty: Math.round(num(form, `qty_${id}`, 0)),
+          salePrice: num(form, `salePrice_${id}`, 0),
+        })),
+      },
+      user,
+    );
+  } catch (error) {
+    errorMessage = error instanceof OrderUpdateError ? error.message : "Не удалось сохранить заказ";
+  }
+  if (errorMessage) redirect(`/orders/${orderId}?error=${encodeURIComponent(errorMessage)}`);
+  revalidatePath("/orders");
+  revalidatePath(`/orders/${orderId}`);
+  revalidatePath("/");
+  revalidatePath("/clients");
+  revalidatePath("/warehouse");
+  redirect(`/orders/${orderId}?saved=1`);
 }
 
 export async function addOrderCommentAction(form: FormData) {

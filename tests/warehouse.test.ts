@@ -3,6 +3,7 @@ import {
   applyIssue,
   applyReserve,
   applyScrap,
+  coverageRows,
   findShortages,
   sheetsNeeded,
 } from "../src/lib/warehouse";
@@ -36,6 +37,26 @@ describe("склад: резерв, расход, дефицит", () => {
     );
     expect(short).toHaveLength(1);
     expect(short[0].deficit).toBe(1);
+  });
+
+  it("собирает таблицу покрытия: наличие, потребность, дефицит и ок", () => {
+    const rows = coverageRows(
+      [
+        { sku: "MET-OC-15", name: "Лист 1,5", qty: 4, unit: "лист" },
+        { sku: "HW-LOCK-BORDER", name: "Замок", qty: 4, unit: "шт" },
+      ],
+      stock,
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ sku: "MET-OC-15", available: 10, qty: 4, deficit: 0, ok: true });
+    expect(rows[1]).toMatchObject({ sku: "HW-LOCK-BORDER", available: 3, qty: 4, deficit: 1, ok: false });
+    expect(findShortages(
+      [
+        { sku: "MET-OC-15", name: "Лист 1,5", qty: 4, unit: "лист" },
+        { sku: "HW-LOCK-BORDER", name: "Замок", qty: 4, unit: "шт" },
+      ],
+      stock,
+    )).toHaveLength(1);
   });
 
   it("списывает брак", () => {

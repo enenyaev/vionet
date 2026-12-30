@@ -1,18 +1,20 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { getSession, canSeeCost } from "@/lib/auth";
-import { activeShortages, planProduct } from "@/lib/planning";
+import { activeCoverage, planProduct } from "@/lib/planning";
 import { PageTitle, Stat } from "@/components/ui";
+import { ShortageTable } from "@/components/ShortageTable";
 import { money, num, STATUS_LABEL } from "@/lib/format";
 
 export default async function DashboardPage() {
   const user = await getSession();
-  const [orders, tasks, shortages, product] = await Promise.all([
+  const [orders, tasks, coverage, product] = await Promise.all([
     prisma.order.findMany({ include: { client: true, items: true }, orderBy: { createdAt: "desc" } }),
     prisma.productionTask.findMany({ where: { status: { not: "DONE" } } }),
-    activeShortages(),
+    activeCoverage(),
     prisma.product.findUnique({ where: { code: "Shkaf_1400_700_650" } }),
   ]);
+  const shortages = coverage.rows.filter((row) => !row.ok);
   const plan = product ? await planProduct(product.id, 1, 86500) : null;
   const active = orders.filter((o) => !["SHIPPED", "CANCELLED"].includes(o.status));
 
@@ -50,6 +52,18 @@ export default async function DashboardPage() {
           </div>
         </div>
       ) : null}
+
+      <ShortageTable
+        title="Общий дефицит материалов"
+        hint={
+          coverage.orders.length
+            ? `Сводка по складу для заказов ${coverage.orders.map((o) => o.number).join(", ")}. Черновики не учитываются.`
+            : "Нет подтверждённых или запущенных заказов. Черновики в общий дефицит не входят."
+        }
+        rows={coverage.rows}
+        needLabel="Потребность активных заказов"
+        emptyText="Нет потребности активных заказов в материалах."
+      />
 
       <div className="card overflow-auto">
         <div className="flex justify-between mb-3">

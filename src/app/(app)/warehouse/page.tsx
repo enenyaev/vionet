@@ -1,33 +1,32 @@
 import { prisma } from "@/lib/prisma";
 import { receiptAction, scrapAction } from "@/app/actions";
 import { getSession, canWarehouse } from "@/lib/auth";
-import { activeShortages } from "@/lib/planning";
+import { activeCoverage } from "@/lib/planning";
 import { PageTitle } from "@/components/ui";
+import { ShortageTable } from "@/components/ShortageTable";
 import { money, num } from "@/lib/format";
 
 export default async function WarehousePage() {
   const user = await getSession();
-  const [items, moves, shortages] = await Promise.all([
+  const [items, moves, coverage] = await Promise.all([
     prisma.stockItem.findMany({ orderBy: [{ kind: "asc" }, { name: "asc" }] }),
     prisma.stockMove.findMany({ include: { item: true }, orderBy: { createdAt: "desc" }, take: 20 }),
-    activeShortages(),
+    activeCoverage(),
   ]);
   const canEdit = Boolean(user && canWarehouse(user.role));
+  const orderHint = coverage.orders.length
+    ? `Учитываются заказы со статусом «Подтверждён», «В производстве» и «Финальная сборка»: ${coverage.orders.map((o) => o.number).join(", ")}. Черновики, включая KROSSY-KD, в общий дефицит не входят.`
+    : "Сейчас нет подтверждённых или запущенных заказов. Черновики в общий дефицит не входят.";
   return (
     <div>
       <PageTitle title="Склад" subtitle="Приход → резерв при запуске заказа → расход в изделие. Дефицит подсвечивается автоматически." />
-      {shortages.length ? (
-        <div className="card mb-4">
-          <h2 className="font-bold mb-2">Дефицит под активные заказы</h2>
-          <div className="flex flex-wrap gap-2">
-            {shortages.map((s) => (
-              <span key={s.sku} className="badge badge-bad">{s.name}: на складе {num(s.available, 2)}, нужно {num(s.qty, 2)} {s.unit}</span>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <div className="card mb-4"><span className="badge badge-ok">Дефицита под активные заказы нет</span></div>
-      )}
+      <ShortageTable
+        title="Дефицит материалов на складе"
+        hint={orderHint}
+        rows={coverage.rows}
+        needLabel="Потребность активных заказов"
+        emptyText="Нет потребности активных заказов в материалах."
+      />
 
       <div className="card overflow-auto mb-4">
         <table>

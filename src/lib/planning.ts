@@ -1,7 +1,7 @@
 import { prisma } from "./prisma";
 import { calculatePlan, combineOrderPlans } from "./calc";
 import { calculateCost, type CostBreakdown } from "./cost";
-import { findShortages, sheetsNeeded, type NeedLine } from "./warehouse";
+import { coverageRows, sheetsNeeded, type CoverageRow, type NeedLine } from "./warehouse";
 import type { CalcPart, CalcSettings, HardwareInput, LaserNormRow } from "./types";
 import type { Part, Settings } from "@prisma/client";
 
@@ -285,8 +285,49 @@ export async function orderNeed(orderId: string) {
   return [...merged.values()];
 }
 
-export async function orderShortages(orderId: string) {
-  const need = await orderNeed(orderId);
+export type MaterialCoverageRow = CoverageRow & {
+  grade: string | null;
+  thicknessMm: number | null;
+  format: string | null;
+  ral: string | null;
+  kind: string | null;
+  stockQty: number;
+};
+
+export const ACTIVE_SHORTAGE_STATUSES = ["CONFIRMED", "IN_PRODUCTION", "ASSEMBLY"] as const;
+
+function enrichCoverage(
+  rows: CoverageRow[],
+  stock: {
+    sku: string;
+    name: string;
+    unit: string;
+    qty: number;
+    grade: string | null;
+    thicknessMm: number | null;
+    format: string | null;
+    ral: string | null;
+    kind: string;
+  }[],
+): MaterialCoverageRow[] {
+  const map = new Map(stock.map((s) => [s.sku, s]));
+  return rows.map((row) => {
+    const item = map.get(row.sku);
+    return {
+      ...row,
+      name: item?.name ?? row.name,
+      unit: item?.unit ?? row.unit,
+      grade: item?.grade ?? null,
+      thicknessMm: item?.thicknessMm ?? null,
+      format: item?.format ?? null,
+      ral: item?.ral ?? null,
+      kind: item?.kind ?? null,
+      stockQty: item?.qty ?? 0,
+    };
+  });
+}
+
+async function orderStockSnapshots(orderId: string) {
   const stock = await prisma.stockItem.findMany();
   const ownMoves = await prisma.stockMove.findMany({
     where: { orderId, type: { in: ["RESERVE", "UNRESERVE", "ISSUE"] } },
@@ -296,21 +337,34 @@ export async function orderShortages(orderId: string) {
     const sign = m.type === "RESERVE" ? 1 : -1;
     ownReserved.set(m.itemId, (ownReserved.get(m.itemId) ?? 0) + sign * m.qty);
   }
-  return findShortages(
-    need,
-    stock.map((s) => ({
+  return {
+    stock,
+    snapshots: stock.map((s) => ({
       sku: s.sku,
       name: s.name,
       qty: s.qty,
       reserved: Math.max(0, s.reserved - (ownReserved.get(s.id) ?? 0)),
       unit: s.unit,
     })),
-  );
+  };
 }
 
-export async function activeShortages() {
+export async function orderCoverage(orderId: string) {
+  const need = await orderNeed(orderId);
+  const { stock, snapshots } = await orderStockSnapshots(orderId);
+  return enrichCoverage(coverageRows(need, snapshots), stock);
+}
+
+export async function orderShortages(orderId: string) {
+  const rows = await orderCoverage(orderId);
+  return rows.filter((row) => !row.ok);
+}
+
+async function activeNeed() {
   const orders = await prisma.order.findMany({
-    where: { status: { in: ["CONFIRMED", "IN_PRODUCTION", "ASSEMBLY"] } },
+    where: { status: { in: [...ACTIVE_SHORTAGE_STATUSES] } },
+    select: { id: true, number: true, status: true },
+    orderBy: { number: "asc" },
   });
   const merged = new Map<string, NeedLine>();
   for (const o of orders) {
@@ -321,15 +375,29 @@ export async function activeShortages() {
       else merged.set(line.sku, { ...line });
     }
   }
+  return { orders, need: [...merged.values()] };
+}
+
+export async function activeCoverage() {
+  const { orders, need } = await activeNeed();
   const stock = await prisma.stockItem.findMany();
-  return findShortages(
-    [...merged.values()],
-    stock.map((s) => ({
-      sku: s.sku,
-      name: s.name,
-      qty: s.qty,
-      reserved: 0,
-      unit: s.unit,
-    })),
+  const rows = enrichCoverage(
+    coverageRows(
+      need,
+      stock.map((s) => ({
+        sku: s.sku,
+        name: s.name,
+        qty: s.qty,
+        reserved: 0,
+        unit: s.unit,
+      })),
+    ),
+    stock,
   );
+  return { orders, rows };
+}
+
+export async function activeShortages() {
+  const { rows } = await activeCoverage();
+  return rows.filter((row) => !row.ok);
 }

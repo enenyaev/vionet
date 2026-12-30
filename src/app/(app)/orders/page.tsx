@@ -22,6 +22,7 @@ export default async function OrdersPage() {
           <thead>
             <tr>
               <th>Номер</th><th>Клиент</th><th>Изделия</th><th>1С</th><th>Срок</th><th>Этап</th><th>Статус</th>
+              {user && canEditOrders(user.role) ? <th></th> : null}
             </tr>
           </thead>
           <tbody>
@@ -38,6 +39,9 @@ export default async function OrdersPage() {
                 <td>{dateRu(o.dueDate)}</td>
                 <td>{STAGE_LABEL[o.stage]}</td>
                 <td><span className="badge">{STATUS_LABEL[o.status]}</span></td>
+                {user && canEditOrders(user.role) ? (
+                  <td><Link href={`/orders/${o.id}/edit`}>Изменить</Link></td>
+                ) : null}
               </tr>
             ))}
           </tbody>
