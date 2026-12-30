@@ -105,6 +105,25 @@ th { color: var(--muted); font-weight: 650; font-size: 12px; letter-spacing: 0.0
 td .badge, .nowrap { white-space: nowrap; }
 .shortage-row { background: #f8e4e4; }
 .shortage-row td { border-bottom-color: #e4bcbc; }
+.order-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.order-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #efe8dc;
+  color: var(--ink);
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.order-chip.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+.order-chip.is-on .muted { color: #f4efe6; }
 .selected-row { background: #efe8dc; }
 .combo { position: relative; }
 .combo-list {

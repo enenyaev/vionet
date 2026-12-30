@@ -3,9 +3,9 @@ import type { MaterialCoverageRow } from "./planning";
 
 export type WarehouseView = "all" | "stock" | "deficit";
 
-export type WarehouseCoverageExportView = "deficit-in-work" | "deficit-drafts";
-
-export type WarehouseExportView = WarehouseView | WarehouseCoverageExportView;
+export type WarehouseOrderSelection =
+  | { mode: "all"; orderIds: string[] }
+  | { mode: "selected"; orderIds: string[] };
 
 export type WarehouseStockSource = {
   sku: string;
@@ -43,13 +43,48 @@ export function parseWarehouseView(value: string | null | undefined): WarehouseV
   return "all";
 }
 
-export function parseWarehouseExportView(value: string | null | undefined): WarehouseExportView {
-  if (value === "deficit-in-work" || value === "deficit-drafts") return value;
-  return parseWarehouseView(value);
+function firstParam(value: string | string[] | null | undefined) {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
 }
 
-export function isCoverageExportView(view: WarehouseExportView): view is WarehouseCoverageExportView {
-  return view === "deficit-in-work" || view === "deficit-drafts";
+function splitOrderIds(value: string | null | undefined) {
+  if (!value) return [];
+  return [...new Set(value.split(",").map((id) => id.trim()).filter(Boolean))];
+}
+
+export function parseWarehouseOrderSelection(input: {
+  orders?: string | string[] | null;
+  orderIds?: string | string[] | null;
+}): WarehouseOrderSelection {
+  const fromIds = splitOrderIds(firstParam(input.orderIds));
+  if (fromIds.length) return { mode: "selected", orderIds: fromIds };
+  const orders = firstParam(input.orders);
+  if (orders && orders !== "all") {
+    const fromOrders = splitOrderIds(orders);
+    if (fromOrders.length) return { mode: "selected", orderIds: fromOrders };
+  }
+  return { mode: "all", orderIds: [] };
+}
+
+export function warehouseSearch(view: WarehouseView, selection: WarehouseOrderSelection) {
+  const params = new URLSearchParams();
+  params.set("view", view);
+  if (selection.mode === "all") params.set("orders", "all");
+  else params.set("orderIds", selection.orderIds.join(","));
+  return `?${params.toString()}`;
+}
+
+export function warehousePageHref(view: WarehouseView, selection: WarehouseOrderSelection) {
+  return `/warehouse${warehouseSearch(view, selection)}`;
+}
+
+export function warehouseExportHref(view: WarehouseView, selection: WarehouseOrderSelection) {
+  return `/api/warehouse/export${warehouseSearch(view, selection)}`;
+}
+
+export function warehouseExportFilename(view: WarehouseView) {
+  return `sklad-${view}.xlsx`;
 }
 
 export function kindLabel(kind: string) {
@@ -110,110 +145,6 @@ export function warehouseViewTitle(view: WarehouseView) {
   if (view === "stock") return "В наличии";
   if (view === "deficit") return "Только дефицит";
   return "Итого (весь склад)";
-}
-
-export function coverageExportTitle(view: WarehouseCoverageExportView) {
-  if (view === "deficit-drafts") return "Просчёт дефицита по черновикам";
-  return "Дефицит материалов на складе";
-}
-
-export function warehouseExportFilename(view: WarehouseExportView) {
-  if (view === "deficit-in-work") return "deficit-in-work.xlsx";
-  if (view === "deficit-drafts") return "deficit-drafts.xlsx";
-  return `sklad-${view}.xlsx`;
-}
-
-export type CoverageExportSource = {
-  sku: string;
-  name: string;
-  kind: string | null;
-  unit: string;
-  available: number;
-  qty: number;
-  deficit: number;
-};
-
-export type CoverageExportStock = {
-  sku: string;
-  name: string;
-  kind: string;
-  unit: string;
-  price: number;
-};
-
-export type CoverageExportRow = {
-  sku: string;
-  name: string;
-  kind: string | null;
-  unit: string;
-  available: number;
-  need: number;
-  deficit: number;
-  price: number;
-  sum: number;
-};
-
-export function coveragePurchaseSum(deficit: number, price: number) {
-  return Math.round(deficit * price * 100) / 100;
-}
-
-export function buildCoverageExportRows(
-  coverage: CoverageExportSource[],
-  stock: CoverageExportStock[],
-): CoverageExportRow[] {
-  const stockBySku = new Map(stock.map((item) => [item.sku, item]));
-  return coverage.map((row) => {
-    const item = stockBySku.get(row.sku);
-    const price = item?.price ?? 0;
-    return {
-      sku: row.sku,
-      name: item?.name ?? row.name,
-      kind: item?.kind ?? row.kind,
-      unit: item?.unit ?? row.unit,
-      available: row.available,
-      need: row.qty,
-      deficit: row.deficit,
-      price,
-      sum: coveragePurchaseSum(row.deficit, price),
-    };
-  });
-}
-
-export function coverageExportTotal(rows: CoverageExportRow[]) {
-  const total = rows.reduce((sum, row) => sum + row.sum, 0);
-  return Math.round(total * 100) / 100;
-}
-
-export function buildCoverageExportXlsx(rows: CoverageExportRow[], view: WarehouseCoverageExportView) {
-  const sheetRows: (string | number)[][] = [
-    [
-      "Наименование",
-      "Артикул",
-      "Категория",
-      "Ед. изм.",
-      "Текущее наличие",
-      "Потребность",
-      "Дефицит",
-      "Цена за ед. (с НДС)",
-      "Сумма закупки (с НДС)",
-    ],
-    ...rows.map((row) => [
-      row.name,
-      row.sku,
-      row.kind ? kindLabel(row.kind) : "",
-      row.unit,
-      row.available,
-      row.need,
-      row.deficit,
-      row.price,
-      row.sum,
-    ]),
-    ["Итого с НДС", "", "", "", "", "", "", "", coverageExportTotal(rows)],
-  ];
-  const sheet = XLSX.utils.aoa_to_sheet(sheetRows);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, sheet, coverageExportTitle(view).slice(0, 31));
-  return XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
 }
 
 export function buildWarehouseExportXlsx(rows: WarehouseStockRow[], view: WarehouseView) {
