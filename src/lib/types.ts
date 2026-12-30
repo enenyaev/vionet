@@ -33,6 +33,7 @@ export type CalcPart = {
   pierces: number;
   bends: number;
   paintAreaM2: number;
+  paintAreaIfAll08psM2?: number;
   inCalc: boolean;
   route: PartRoute;
 };
@@ -137,6 +138,7 @@ export type PlanResult = {
   pierces: number;
   bends: number;
   paintAreaM2: number;
+  paintAreaIfAll08psM2: number;
   partTimes: PartTime[];
   production: SectionPlan[];
   productionTotal: SectionPlan;

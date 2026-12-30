@@ -57,7 +57,7 @@ export const STAGE_LABEL: Record<string, string> = {
   LASER2: "Лазер №2 — 3 кВт",
   KPP: "КПП",
   BEND: "Гибка",
-  WELD: "Сварка и зачистка",
+  WELD: "Сварка, запрессовка и зачистка",
   PAINT_HANG: "Покраска: навеска",
   PAINT_SPRAY: "Покраска: напыление",
   ASSEMBLY: "Финальная сборка",

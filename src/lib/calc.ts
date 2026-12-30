@@ -156,6 +156,11 @@ export function calculatePlan(input: {
   settings: CalcSettings;
   laserNorms: LaserNormRow[];
   ralChanges?: number;
+  /** Индивидуальная норма сварки изделия. null/undefined — глобальная норма шкафа. */
+  weldMinPerProduct?: number | null;
+  pressMinPerProduct?: number;
+  /** false — не начислять ПЗВ/смену цвета покраски (для сводки заказа из нескольких изделий). */
+  applyPaintSetup?: boolean;
 }): PlanResult {
   const { parts, ops, settings, laserNorms } = input;
   const batchQty = Math.max(0, input.batchQty);
@@ -196,7 +201,12 @@ export function calculatePlan(input: {
 
   const kppSetup = kpp > 0 ? settings.setupKppMin : 0;
   const bendSetup = bend > 0 ? settings.setupBendMin : 0;
-  const weld = settings.weldMinPerProduct * settings.correction * batchQty;
+  const weldRate =
+    input.weldMinPerProduct == null
+      ? settings.weldMinPerProduct
+      : input.weldMinPerProduct;
+  const pressRate = input.pressMinPerProduct ?? 0;
+  const weld = (weldRate + pressRate) * settings.correction * batchQty;
   const weldSetup = weld > 0 ? settings.setupWeldMin : 0;
 
   const hangShare = Math.min(1, Math.max(0, settings.paintHangShare));
@@ -204,7 +214,11 @@ export function calculatePlan(input: {
   const sprayBase = paint * (1 - hangShare);
   const colorMin =
     (input.ralChanges ?? (batchQty > 0 ? 1 : 0)) * settings.colorChangeMin;
-  const paintSetup = hangBase + sprayBase > 0 ? settings.setupPaintMin + colorMin : 0;
+  const applyPaintSetup = input.applyPaintSetup !== false;
+  const paintSetup =
+    applyPaintSetup && hangBase + sprayBase > 0
+      ? settings.setupPaintMin + colorMin
+      : 0;
   const hangPeople = Math.max(1, settings.paintHangPeople);
   const sprayPeople = Math.max(1, settings.paintSprayPeople);
   const hangCal = hangBase / hangPeople;
@@ -249,7 +263,7 @@ export function calculatePlan(input: {
   });
   const weldSec = section({
     key: "weld",
-    name: "Сварка и зачистка",
+    name: "Сварка, запрессовка и зачистка",
     machines: settings.weldCount,
     people: settings.weldPeople,
     baseMin: weld,
@@ -361,6 +375,11 @@ export function calculatePlan(input: {
     pierces: sumQty((p) => p.pierces),
     bends: sumQty((p) => p.bends),
     paintAreaM2: sumQty((p) => p.paintAreaM2),
+    paintAreaIfAll08psM2: sumQty((p) =>
+      p.paintAreaIfAll08psM2 && p.paintAreaIfAll08psM2 > 0
+        ? p.paintAreaIfAll08psM2
+        : p.paintAreaM2,
+    ),
     partTimes: times,
     production: [laserSec, kppSec, bendSec, weldSec, hangSec, spraySec, paintSec],
     productionTotal,
@@ -440,6 +459,194 @@ export function calculateExcelCompatiblePlan(input: {
     plan.productionTotal.calendarMin + plan.assembly.calendarMin;
   plan.grandCalendarHours = plan.grandCalendarMin / 60;
   return plan;
+}
+
+function cloneSection(s: SectionPlan): SectionPlan {
+  return { ...s };
+}
+
+function addSection(target: SectionPlan, src: SectionPlan) {
+  target.baseMin += src.baseMin;
+  target.setupMin += src.setupMin;
+  target.manMin += src.manMin;
+  target.manHours += src.manHours;
+  target.machineHours += src.machineHours;
+  target.calendarMin += src.calendarMin;
+  target.calendarHours += src.calendarHours;
+}
+
+function refreshPaintSections(
+  hang: SectionPlan,
+  spray: SectionPlan,
+  paint: SectionPlan,
+  settings: CalcSettings,
+  batchQty: number,
+) {
+  const hangPeople = Math.max(1, settings.paintHangPeople);
+  const sprayPeople = Math.max(1, settings.paintSprayPeople);
+  const hangBase = hang.baseMin;
+  const sprayBase = spray.baseMin;
+  const paintSetup =
+    hangBase + sprayBase > 0 ? settings.setupPaintMin + settings.colorChangeMin : 0;
+  hang.people = hangPeople;
+  hang.setupMin = 0;
+  hang.manMin = hangBase * hangPeople;
+  hang.manHours = hang.manMin / 60;
+  hang.machineHours = hangBase / 60;
+  hang.calendarMin = hangBase / hangPeople;
+  hang.calendarHours = hang.calendarMin / 60;
+  hang.perProductCalendarMin = batchQty > 0 ? hang.calendarMin / batchQty : 0;
+
+  spray.people = sprayPeople;
+  spray.setupMin = paintSetup;
+  spray.manMin = (sprayBase + paintSetup) * sprayPeople;
+  spray.manHours = spray.manMin / 60;
+  spray.machineHours = (sprayBase + paintSetup) / 60;
+  spray.calendarMin = (sprayBase + paintSetup) / sprayPeople;
+  spray.calendarHours = spray.calendarMin / 60;
+  spray.perProductCalendarMin = batchQty > 0 ? spray.calendarMin / batchQty : 0;
+
+  paint.people = hangPeople + sprayPeople;
+  paint.baseMin = hangBase + sprayBase;
+  paint.setupMin = paintSetup;
+  paint.manMin = hang.manMin + spray.manMin;
+  paint.manHours = paint.manMin / 60;
+  paint.machineHours = hang.machineHours + spray.machineHours;
+  paint.calendarMin =
+    (hang.calendarMin + spray.calendarMin) / Math.max(1, settings.paintPosts);
+  paint.calendarHours = paint.calendarMin / 60;
+  paint.perProductCalendarMin = batchQty > 0 ? paint.calendarMin / batchQty : 0;
+}
+
+/** Сводка нескольких партий: ПЗВ лазера/гибки/сварки/сборки уже посчитаны по типам изделий, покраска — один раз на заказ. */
+export function combineOrderPlans(
+  entries: { plan: PlanResult; qty: number }[],
+  settings: CalcSettings,
+): PlanResult {
+  if (!entries.length) {
+    return calculatePlan({
+      parts: [],
+      ops: [],
+      batchQty: 0,
+      settings,
+      laserNorms: [],
+    });
+  }
+  const first = entries[0].plan;
+  const production = first.production.map(cloneSection);
+  for (const s of production) {
+    s.baseMin = 0;
+    s.setupMin = 0;
+    s.manMin = 0;
+    s.manHours = 0;
+    s.machineHours = 0;
+    s.calendarMin = 0;
+    s.calendarHours = 0;
+  }
+  const assembly = cloneSection(first.assembly);
+  assembly.baseMin = 0;
+  assembly.setupMin = 0;
+  assembly.manMin = 0;
+  assembly.manHours = 0;
+  assembly.machineHours = 0;
+  assembly.calendarMin = 0;
+  assembly.calendarHours = 0;
+
+  let batchQty = 0;
+  let partsCount = 0;
+  let blankAreaM2 = 0;
+  let netAreaM2 = 0;
+  let cutLengthM = 0;
+  let pierces = 0;
+  let bends = 0;
+  let paintAreaM2 = 0;
+  let paintAreaIfAll08psM2 = 0;
+  let assemblyOpsMinWeighted = 0;
+
+  for (const { plan, qty } of entries) {
+    batchQty += qty;
+    partsCount += plan.partsCount * qty;
+    blankAreaM2 += plan.blankAreaM2 * qty;
+    netAreaM2 += plan.netAreaM2 * qty;
+    cutLengthM += plan.cutLengthM * qty;
+    pierces += plan.pierces * qty;
+    bends += plan.bends * qty;
+    paintAreaM2 += plan.paintAreaM2 * qty;
+    paintAreaIfAll08psM2 += plan.paintAreaIfAll08psM2 * qty;
+    assemblyOpsMinWeighted += plan.assemblyOpsMin * qty;
+    for (let i = 0; i < production.length; i += 1) {
+      addSection(production[i], plan.production[i]);
+    }
+    addSection(assembly, plan.assembly);
+  }
+
+  const hang = production.find((s) => s.key === "paint_hang")!;
+  const spray = production.find((s) => s.key === "paint_spray")!;
+  const paint = production.find((s) => s.key === "paint")!;
+  refreshPaintSections(hang, spray, paint, settings, batchQty);
+
+  const productionCore = production.filter((s) =>
+    ["laser", "kpp", "bend", "weld", "paint"].includes(s.key),
+  );
+  const prodCalSum = productionCore.reduce((s, x) => s + x.calendarMin, 0);
+  const maxCal = Math.max(...productionCore.map((x) => x.calendarMin), 0);
+  for (const s of production) {
+    s.share = prodCalSum > 0 ? s.calendarMin / prodCalSum : 0;
+    s.bottleneck =
+      ["laser", "kpp", "bend", "weld", "paint"].includes(s.key) &&
+      s.calendarMin > 0 &&
+      s.calendarMin === maxCal;
+    s.perProductCalendarMin = batchQty > 0 ? s.calendarMin / batchQty : 0;
+  }
+  const bottleneck = productionCore.find((s) => s.bottleneck) ?? paint;
+  const productionTotal = cloneSection(first.productionTotal);
+  productionTotal.baseMin = productionCore.reduce((s, x) => s + x.baseMin, 0);
+  productionTotal.setupMin = productionCore.reduce((s, x) => s + x.setupMin, 0);
+  productionTotal.manMin = productionCore.reduce((s, x) => s + x.manMin, 0);
+  productionTotal.manHours = productionTotal.manMin / 60;
+  productionTotal.machineHours = productionCore.reduce((s, x) => s + x.machineHours, 0);
+  productionTotal.calendarMin = prodCalSum;
+  productionTotal.calendarHours = prodCalSum / 60;
+  productionTotal.perProductCalendarMin =
+    batchQty > 0 ? productionTotal.calendarMin / batchQty : 0;
+  productionTotal.share = 1;
+  productionTotal.bottleneck = false;
+
+  assembly.share = 1;
+  assembly.perProductCalendarMin = batchQty > 0 ? assembly.calendarMin / batchQty : 0;
+  assembly.manHours = assembly.manMin / 60;
+  assembly.calendarHours = assembly.calendarMin / 60;
+
+  const bottleneckHours = bottleneck.calendarHours;
+  return {
+    batchQty,
+    partsCount,
+    blankAreaM2,
+    netAreaM2,
+    cutLengthM,
+    pierces,
+    bends,
+    paintAreaM2,
+    paintAreaIfAll08psM2,
+    partTimes: [],
+    production,
+    productionTotal,
+    bottleneckName: bottleneck.name,
+    bottleneckHours,
+    productsPerShift:
+      bottleneckHours > 0 ? (batchQty * settings.shiftHours) / bottleneckHours : 0,
+    productionManHours: productionTotal.manHours,
+    assemblyOpsMin: batchQty > 0 ? assemblyOpsMinWeighted / batchQty : 0,
+    assembly,
+    assemblyTotal: assembly,
+    assemblyManHours: assembly.manHours,
+    assemblyCalendarHours: assembly.calendarHours,
+    grandBaseMin: productionTotal.baseMin + assembly.baseMin,
+    grandManMin: productionTotal.manMin + assembly.manMin,
+    grandManHours: productionTotal.manHours + assembly.manHours,
+    grandCalendarMin: productionTotal.calendarMin + assembly.calendarMin,
+    grandCalendarHours: productionTotal.calendarHours + assembly.calendarHours,
+  };
 }
 
 export function recommendNorm(planValue: number, factValue: number): {

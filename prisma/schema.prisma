@@ -104,6 +104,12 @@ model Product {
   ral         String
   paintKg     Float    @default(0)
   notes       String?
+  /// null = брать глобальную норму Settings.weldMinPerProduct (модель шкафа).
+  weldMinPerProduct     Float?
+  pressMinPerProduct    Float    @default(0)
+  weldNormEstimated     Boolean  @default(false)
+  assemblyNormEstimated Boolean  @default(false)
+  paintAreaIfAll08psM2  Float    @default(0)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   parts       Part[]
@@ -133,6 +139,10 @@ model Part {
   pierces         Int       @default(0)
   bends           Int       @default(0)
   paintAreaM2     Float
+  painted         Boolean   @default(true)
+  coating         String?
+  paintAreaIfAll08psM2 Float @default(0)
+  bendsSource     String?
   inCalc          Boolean   @default(true)
   route           PartRoute @default(AUTO)
   notes           String?
@@ -178,6 +188,7 @@ model Order {
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
   items       OrderItem[]
+  pendingItems OrderPendingItem[]
   comments    OrderComment[]
   attachments Attachment[]
   tasks       ProductionTask[]
@@ -193,6 +204,18 @@ model OrderItem {
   product    Product @relation(fields: [productId], references: [id])
   qty        Int
   salePrice  Float   @default(0)
+  sourceNote String?
+}
+
+model OrderPendingItem {
+  id          String @id @default(cuid())
+  orderId     String
+  order       Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  name        String
+  qty         Int
+  note        String?
+  sourceLines String?
+  sortOrder   Int    @default(0)
 }
 
 model OrderComment {

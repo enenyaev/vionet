@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { ASSEMBLY_OPS, HARDWARE, LASER_NORMS, SHKAF_PARTS } from "./seed-data";
+import { seedKrossy } from "./seed-krossy";
 import { orderNeed } from "../src/lib/planning";
 
 const prisma = new PrismaClient();
@@ -10,7 +11,8 @@ async function main() {
     where: { code: "Shkaf_1400_700_650" },
   });
   if (existing) {
-    console.log("База уже заполнена, повторный seed пропущен.");
+    console.log("Базовая модель шкафа уже есть, повторный seed шкафа пропущен.");
+    await seedKrossy(prisma);
     return;
   }
 
@@ -66,6 +68,9 @@ async function main() {
           pierces: p.pierces,
           bends: p.bends,
           paintAreaM2: p.net * 2,
+          painted: true,
+          coating: "RAL 7035",
+          paintAreaIfAll08psM2: p.net * 2,
           inCalc: true,
           route: p.thicknessMm > 1.5 ? "LASER2" : "AUTO",
           notes: p.notes,
@@ -271,6 +276,7 @@ async function main() {
   });
 
   console.log("Seed готов: изделие Shkaf_1400_700_650, заказы, склад, пользователи.");
+  await seedKrossy(prisma);
 }
 
 main()

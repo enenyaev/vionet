@@ -12,7 +12,7 @@ export default async function ProductsPage() {
   });
   return (
     <div>
-      <PageTitle title="Изделия и спецификации" subtitle="Библиотека типовых изделий. Геометрия деталей берётся из DXF или из расчётной модели." />
+      <PageTitle title="Изделия и спецификации" subtitle="Библиотека типовых изделий: шкаф Shkaf_1400_700_650 и отдельный перечень оптических кроссов, коробок ОКН/КОН и планок." />
       <div className="grid gap-3 mb-5">
         {products.map((p) => (
           <Link key={p.id} href={`/products/${p.id}`} className="card block">

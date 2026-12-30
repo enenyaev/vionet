@@ -10,7 +10,7 @@ const FIELDS: { key: string; label: string }[] = [
   { key: "overheadPct", label: "Накладные, %" },
   { key: "kppShare", label: "Доля реза на КПП (0…1)" },
   { key: "kppExtraMin", label: "КПП доп., мин/шкаф" },
-  { key: "weldMinPerProduct", label: "Сварка и зачистка, мин/шкаф" },
+  { key: "weldMinPerProduct", label: "Сварка и зачистка шкафа, мин/изд." },
   { key: "paintHangShare", label: "Доля покраски на навеску" },
   { key: "paintHangPeople", label: "Людей на навеске" },
   { key: "paintSprayPeople", label: "Людей на напылении" },

@@ -15,8 +15,10 @@ export default async function CostingPage({
   const sp = await searchParams;
   const products = await prisma.product.findMany({ orderBy: { name: "asc" } });
   const productId = sp.productId || products[0]?.id;
+  const selected = products.find((p) => p.id === productId);
   const qty = Math.max(1, Number(sp.qty || 1));
-  const price = Number(sp.price || 86500);
+  const defaultPrice = selected?.code === "Shkaf_1400_700_650" ? 86500 : 0;
+  const price = Number(sp.price || defaultPrice);
   const planned = productId ? await planProduct(productId, qty, price) : null;
 
   return (
