@@ -44,8 +44,9 @@ export default async function ProductsPage({
           <Link key={p.id} href={`/products/${p.id}`} className="card block">
             <div className="flex justify-between gap-3">
               <div>
+                <div className="muted text-sm">Артикул {p.code}</div>
                 <div className="font-bold text-lg">{p.name}</div>
-                <div className="muted">Артикул {p.code} · {p.dimensions} · {p.ral}</div>
+                <div className="muted">{p.dimensions} · {p.ral}</div>
               </div>
               <div className="text-right">
                 <div>{p.parts.filter((x) => x.inCalc).reduce((s, x) => s + x.qtyPerProduct, 0)} дет.</div>
