@@ -2,7 +2,7 @@ import { prisma } from "./prisma";
 import { calculatePlan, combineOrderPlans } from "./calc";
 import { calculateCost, type CostBreakdown } from "./cost";
 import { coverageRows, sheetsNeeded, type CoverageRow, type NeedLine } from "./warehouse";
-import { DRAFT_STATUSES, IN_WORK_STATUSES } from "./order-status";
+import { DRAFT_STATUSES, IN_WORK_STATUSES, OPEN_ORDER_STATUSES } from "./order-status";
 import type { OrderStatus, Part, Settings } from "@prisma/client";
 import type { CalcPart, CalcSettings, HardwareInput, LaserNormRow } from "./types";
 
@@ -404,6 +404,61 @@ export async function activeCoverage() {
 
 export async function draftCoverage() {
   return coverageForStatuses(DRAFT_STATUSES);
+}
+
+export type WarehouseOrderOption = {
+  id: string;
+  number: string;
+  status: OrderStatus;
+  client: { name: string };
+};
+
+export async function listWarehouseOrders(): Promise<WarehouseOrderOption[]> {
+  return prisma.order.findMany({
+    where: { status: { in: [...OPEN_ORDER_STATUSES] } },
+    select: {
+      id: true,
+      number: true,
+      status: true,
+      client: { select: { name: true } },
+    },
+    orderBy: { number: "asc" },
+  });
+}
+
+async function coverageForOrders(orders: { id: string; number: string; status: OrderStatus }[]) {
+  const merged = new Map<string, NeedLine>();
+  for (const order of orders) {
+    const lines = await orderNeed(order.id);
+    for (const line of lines) {
+      const prev = merged.get(line.sku);
+      if (prev) prev.qty += line.qty;
+      else merged.set(line.sku, { ...line });
+    }
+  }
+  const stock = await prisma.stockItem.findMany();
+  const rows = enrichCoverage(
+    coverageRows(
+      [...merged.values()],
+      stock.map((s) => ({
+        sku: s.sku,
+        name: s.name,
+        qty: s.qty,
+        reserved: 0,
+        unit: s.unit,
+      })),
+    ),
+    stock,
+  );
+  return { orders, rows };
+}
+
+export async function warehouseCoverage(orderIds?: string[]) {
+  const openOrders = await listWarehouseOrders();
+  const selected = orderIds?.length
+    ? openOrders.filter((order) => orderIds.includes(order.id))
+    : openOrders;
+  return coverageForOrders(selected);
 }
 
 export async function activeShortages() {

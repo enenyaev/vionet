@@ -2,15 +2,18 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { receiptAction, scrapAction } from "@/app/actions";
 import { getSession, canWarehouse } from "@/lib/auth";
-import { activeCoverage, draftCoverage } from "@/lib/planning";
+import { listWarehouseOrders, warehouseCoverage } from "@/lib/planning";
 import { PageTitle } from "@/components/ui";
-import { ShortageTable } from "@/components/ShortageTable";
 import { BulkReceipt } from "@/components/BulkReceipt";
-import { money, num } from "@/lib/format";
+import { WarehouseOrderPicker } from "@/components/WarehouseOrderPicker";
+import { money, num, STATUS_LABEL } from "@/lib/format";
 import {
   buildWarehouseStockRows,
   kindLabel,
+  parseWarehouseOrderSelection,
   parseWarehouseView,
+  warehouseExportHref,
+  warehousePageHref,
   warehouseTotals,
   warehouseViewTitle,
 } from "@/lib/warehouse-view";
@@ -18,44 +21,32 @@ import {
 export default async function WarehousePage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string }>;
+  searchParams: Promise<{ view?: string; orders?: string; orderIds?: string }>;
 }) {
   const user = await getSession();
-  const { view: viewRaw } = await searchParams;
-  const view = parseWarehouseView(viewRaw);
-  const [items, moves, coverage, drafts] = await Promise.all([
+  const params = await searchParams;
+  const view = parseWarehouseView(params.view);
+  const selection = parseWarehouseOrderSelection(params);
+  const [items, moves, orders] = await Promise.all([
     prisma.stockItem.findMany({ orderBy: [{ kind: "asc" }, { name: "asc" }] }),
     prisma.stockMove.findMany({ include: { item: true }, orderBy: { createdAt: "desc" }, take: 20 }),
-    activeCoverage(),
-    draftCoverage(),
+    listWarehouseOrders(),
   ]);
+  const coverage = await warehouseCoverage(selection.mode === "selected" ? selection.orderIds : undefined);
   const canEdit = Boolean(user && canWarehouse(user.role));
   const stockRows = buildWarehouseStockRows(items, coverage.rows, view);
   const totals = warehouseTotals(stockRows);
-  const orderHint = coverage.orders.length
-    ? `По умолчанию учитываются заказы в работе (подтверждён, в производстве, финальная сборка, готов к отгрузке): ${coverage.orders.map((o) => o.number).join(", ")}. Черновики, включая KROSSY-KD, в этот дефицит не входят.`
-    : "Сейчас нет заказов в работе. Черновики в общий дефицит склада не входят.";
+  const selectedOrders = coverage.orders;
+  const orderHint = selection.mode === "all"
+    ? selectedOrders.length
+      ? `Потребность и дефицит по всем открытым заказам, включая черновики: ${selectedOrders.map((order) => order.number).join(", ")}.`
+      : "Сейчас нет открытых заказов, потребность и дефицит равны нулю."
+    : selectedOrders.length
+      ? `Потребность и дефицит по выбранным заказам: ${selectedOrders.map((order) => `${order.number} (${STATUS_LABEL[order.status] ?? order.status})`).join(", ")}.`
+      : "Выбранные заказы не найдены среди открытых. Нажмите «Все» или выберите заказ заново.";
   return (
     <div>
       <PageTitle title="Склад" subtitle="Приход → резерв при запуске заказа → расход в изделие. Дефицит подсвечивается автоматически." />
-      <ShortageTable
-        title="Дефицит материалов на складе"
-        hint={orderHint}
-        rows={coverage.rows}
-        needLabel="Потребность заказов в работе"
-        emptyText="Нет потребности заказов в работе в материалах."
-        exportHref="/api/warehouse/export?view=deficit-in-work"
-      />
-      {drafts.orders.length ? (
-        <ShortageTable
-          title="Просчёт дефицита по черновикам"
-          hint={`Справочный блок по черновикам ${drafts.orders.map((o) => o.number).join(", ")}. Он не меняет основной дефицит склада.`}
-          rows={drafts.rows}
-          needLabel="Потребность черновиков"
-          emptyText="У черновиков нет рассчитанной потребности в материалах."
-          exportHref="/api/warehouse/export?view=deficit-drafts"
-        />
-      ) : null}
 
       <div className="card overflow-auto mb-4">
         <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
@@ -65,8 +56,19 @@ export default async function WarehousePage({
               Цены указаны за единицу с НДС. В видах «Итого» и «В наличии» сумма = наличие × цена. В виде «Только дефицит» сумма = дефицит × цена.
             </p>
           </div>
-          <a className="btn btn-secondary" href={`/api/warehouse/export?view=${view}`}>Выгрузить в Excel</a>
+          <a className="btn btn-secondary" href={warehouseExportHref(view, selection)}>Выгрузить в Excel</a>
         </div>
+        <WarehouseOrderPicker
+          orders={orders.map((order) => ({
+            id: order.id,
+            number: order.number,
+            status: order.status,
+            clientName: order.client.name,
+          }))}
+          view={view}
+          selection={selection}
+        />
+        <p className="muted text-sm mb-3">{orderHint}</p>
         <div className="flex flex-wrap gap-2 mb-3">
           {([
             ["all", "Итого (весь склад)"],
@@ -75,7 +77,7 @@ export default async function WarehousePage({
           ] as const).map(([key, label]) => (
             <Link
               key={key}
-              href={key === "all" ? "/warehouse" : `/warehouse?view=${key}`}
+              href={warehousePageHref(key, selection)}
               className={`btn ${view === key ? "" : "btn-secondary"}`}
             >
               {label}
@@ -83,54 +85,58 @@ export default async function WarehousePage({
           ))}
         </div>
         <p className="muted text-sm mb-2">{warehouseViewTitle(view)} · {stockRows.length} поз.</p>
-        <table>
-          <thead>
-            <tr>
-              <th>Наименование / артикул</th>
-              <th>Категория</th>
-              <th>Ед. изм.</th>
-              <th>Текущее наличие</th>
-              <th>Потребность</th>
-              <th>Дефицит</th>
-              <th>Цена за ед. (с НДС)</th>
-              <th>Сумма (с НДС)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stockRows.map((row) => (
-              <tr key={row.sku} className={row.deficit > 0 ? "shortage-row" : undefined}>
-                <td>
-                  {row.name}
-                  <div className="muted text-xs">
-                    {row.sku}
-                    {row.thicknessMm ? ` · ${row.thicknessMm} мм` : ""}
-                    {row.format ? ` · ${row.format}` : ""}
-                    {row.ral ? ` · ${row.ral}` : ""}
-                  </div>
-                </td>
-                <td>{kindLabel(row.kind)}</td>
-                <td>{row.unit}</td>
-                <td>{num(row.qty, 2)}</td>
-                <td>{num(row.need, 2)}</td>
-                <td className={row.deficit > 0 ? "text-[var(--bad)] font-bold" : ""}>
-                  {row.deficit > 0 ? num(row.deficit, 2) : "—"}
-                </td>
-                <td>{money(row.price)}</td>
-                <td>{money(row.sum)}</td>
-              </tr>
-            ))}
-            <tr>
-              <td colSpan={7}><b>Итого с НДС</b></td>
-              <td><b>{money(totals.viewSum)}</b></td>
-            </tr>
-            {view !== "deficit" ? (
+        {view === "deficit" && stockRows.length === 0 ? (
+          <p className="muted">По выбранным заказам нет позиций с дефицитом.</p>
+        ) : (
+          <table>
+            <thead>
               <tr>
-                <td colSpan={7}>Сумма дефицита к закупке с НДС</td>
-                <td>{money(totals.deficitSum)}</td>
+                <th>Наименование / артикул</th>
+                <th>Категория</th>
+                <th>Ед. изм.</th>
+                <th>Текущее наличие</th>
+                <th>Потребность</th>
+                <th>Дефицит</th>
+                <th>Цена за ед. (с НДС)</th>
+                <th>Сумма (с НДС)</th>
               </tr>
-            ) : null}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {stockRows.map((row) => (
+                <tr key={row.sku} className={row.deficit > 0 ? "shortage-row" : undefined}>
+                  <td>
+                    {row.name}
+                    <div className="muted text-xs">
+                      {row.sku}
+                      {row.thicknessMm ? ` · ${row.thicknessMm} мм` : ""}
+                      {row.format ? ` · ${row.format}` : ""}
+                      {row.ral ? ` · ${row.ral}` : ""}
+                    </div>
+                  </td>
+                  <td>{kindLabel(row.kind)}</td>
+                  <td>{row.unit}</td>
+                  <td>{num(row.qty, 2)}</td>
+                  <td>{num(row.need, 2)}</td>
+                  <td className={row.deficit > 0 ? "text-[var(--bad)] font-bold" : ""}>
+                    {row.deficit > 0 ? num(row.deficit, 2) : "—"}
+                  </td>
+                  <td>{money(row.price)}</td>
+                  <td>{money(row.sum)}</td>
+                </tr>
+              ))}
+              <tr>
+                <td colSpan={7}><b>Итого с НДС</b></td>
+                <td><b>{money(totals.viewSum)}</b></td>
+              </tr>
+              {view !== "deficit" ? (
+                <tr>
+                  <td colSpan={7}>Сумма дефицита к закупке с НДС</td>
+                  <td>{money(totals.deficitSum)}</td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {canEdit ? <BulkReceipt /> : null}

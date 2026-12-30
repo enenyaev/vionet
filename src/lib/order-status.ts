@@ -11,6 +11,11 @@ export const IN_WORK_STATUSES = [
 
 export const CLOSED_STATUSES = ["SHIPPED", "CANCELLED"] as const satisfies readonly OrderStatus[];
 
+export const OPEN_ORDER_STATUSES = [
+  ...DRAFT_STATUSES,
+  ...IN_WORK_STATUSES,
+] as const satisfies readonly OrderStatus[];
+
 export function isDraftStatus(status: string): boolean {
   return (DRAFT_STATUSES as readonly string[]).includes(status);
 }

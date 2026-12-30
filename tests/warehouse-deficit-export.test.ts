@@ -1,12 +1,12 @@
 import { execSync } from "node:child_process";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
-import { activeCoverage, draftCoverage } from "../src/lib/planning";
+import { listWarehouseOrders, warehouseCoverage } from "../src/lib/planning";
 import { prisma } from "../src/lib/prisma";
 import {
-  buildCoverageExportRows,
-  buildCoverageExportXlsx,
-  coverageExportTotal,
+  buildWarehouseExportXlsx,
+  buildWarehouseStockRows,
+  warehouseTotals,
 } from "../src/lib/warehouse-view";
 
 async function resetDb() {
@@ -99,7 +99,7 @@ async function seedFixture() {
       price: 890,
     },
   });
-  await prisma.order.create({
+  const draft = await prisma.order.create({
     data: {
       number: "KROSSY-KD",
       clientId: client.id,
@@ -107,7 +107,7 @@ async function seedFixture() {
       items: { create: [{ productId: product.id, qty: 5, salePrice: 1000 }] },
     },
   });
-  await prisma.order.create({
+  const inWork = await prisma.order.create({
     data: {
       number: "З-2026-015",
       clientId: client.id,
@@ -115,6 +115,15 @@ async function seedFixture() {
       items: { create: [{ productId: product.id, qty: 2, salePrice: 1000 }] },
     },
   });
+  await prisma.order.create({
+    data: {
+      number: "З-2026-099",
+      clientId: client.id,
+      status: "SHIPPED",
+      items: { create: [{ productId: product.id, qty: 20, salePrice: 1000 }] },
+    },
+  });
+  return { draft, inWork };
 }
 
 function parseExport(buffer: Buffer) {
@@ -123,7 +132,7 @@ function parseExport(buffer: Buffer) {
   return XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 });
 }
 
-describe("выгрузка дефицита склада и черновиков", () => {
+describe("склад: потребность по заказам и выгрузка Excel", () => {
   beforeAll(() => {
     execSync("npx prisma db push --skip-generate", {
       stdio: "pipe",
@@ -139,67 +148,68 @@ describe("выгрузка дефицита склада и черновиков
     await prisma.$disconnect();
   });
 
-  it("выгружает дефицит заказов в работе без черновика KROSSY-KD", async () => {
+  it("в режиме «Все» суммирует открытые заказы, включая черновик KROSSY-KD", async () => {
     await seedFixture();
-    const [items, coverage] = await Promise.all([
-      prisma.stockItem.findMany(),
-      activeCoverage(),
-    ]);
-    expect(coverage.orders.map((order) => order.number)).toEqual(["З-2026-015"]);
-    const rows = buildCoverageExportRows(coverage.rows, items);
-    const locks = rows.find((row) => row.sku === "HW-LOCK-BORDER");
-    expect(locks).toMatchObject({
-      name: "Замок BORDER",
-      kind: "HARDWARE",
-      unit: "шт",
-      available: 3,
-      need: 4,
-      deficit: 1,
-      price: 890,
-      sum: 890,
-    });
-    const expectedTotal = rows.reduce((sum, row) => sum + row.deficit * row.price, 0);
-    expect(coverageExportTotal(rows)).toBe(Math.round(expectedTotal * 100) / 100);
-    const table = parseExport(buildCoverageExportXlsx(rows, "deficit-in-work"));
-    const lockLine = table.find((line) => line[1] === "HW-LOCK-BORDER");
-    expect(lockLine).toEqual(["Замок BORDER", "HW-LOCK-BORDER", "метизы", "шт", 3, 4, 1, 890, 890]);
-    expect(table[table.length - 1][0]).toBe("Итого с НДС");
-    expect(table[table.length - 1][8]).toBe(coverageExportTotal(rows));
+    const orders = await listWarehouseOrders();
+    expect(orders.map((order) => order.number).sort()).toEqual(["KROSSY-KD", "З-2026-015"]);
+    const coverage = await warehouseCoverage();
+    expect(coverage.orders.map((order) => order.number).sort()).toEqual(["KROSSY-KD", "З-2026-015"]);
+    const locks = coverage.rows.find((row) => row.sku === "HW-LOCK-BORDER");
+    expect(locks).toMatchObject({ qty: 14, available: 3, deficit: 11 });
   });
 
-  it("выгружает просчёт дефицита по черновику KROSSY-KD с суммой с НДС", async () => {
-    await seedFixture();
-    const [items, coverage] = await Promise.all([
-      prisma.stockItem.findMany(),
-      draftCoverage(),
-    ]);
+  it("пересчитывает потребность и дефицит по выбранному заказу KROSSY-KD", async () => {
+    const { draft } = await seedFixture();
+    const coverage = await warehouseCoverage([draft.id]);
     expect(coverage.orders.map((order) => order.number)).toEqual(["KROSSY-KD"]);
-    const rows = buildCoverageExportRows(coverage.rows, items);
-    const locks = rows.find((row) => row.sku === "HW-LOCK-BORDER");
-    expect(locks).toMatchObject({
-      name: "Замок BORDER",
-      available: 3,
-      need: 10,
-      deficit: 7,
-      price: 890,
-      sum: 6230,
-    });
-    const expectedTotal = Math.round(rows.reduce((sum, row) => sum + row.deficit * row.price, 0) * 100) / 100;
-    expect(coverageExportTotal(rows)).toBe(expectedTotal);
-    expect(expectedTotal).toBe(6230);
-    const table = parseExport(buildCoverageExportXlsx(rows, "deficit-drafts"));
-    const lockLine = table.find((line) => line[1] === "HW-LOCK-BORDER");
-    expect(lockLine).toEqual(["Замок BORDER", "HW-LOCK-BORDER", "метизы", "шт", 3, 10, 7, 890, 6230]);
-    expect(table[table.length - 1][0]).toBe("Итого с НДС");
-    expect(table[table.length - 1][8]).toBe(expectedTotal);
+    const locks = coverage.rows.find((row) => row.sku === "HW-LOCK-BORDER");
+    expect(locks).toMatchObject({ qty: 10, available: 3, deficit: 7 });
   });
 
-  it("для пустого дефицита отдаёт корректный xlsx с нулевым итогом", async () => {
+  it("в «Только дефицит» оставляет только строки с deficit > 0 и выгружает их в xlsx", async () => {
+    const { draft, inWork } = await seedFixture();
+    const items = await prisma.stockItem.findMany({ orderBy: [{ kind: "asc" }, { name: "asc" }] });
+
+    const allCoverage = await warehouseCoverage();
+    const allDeficit = buildWarehouseStockRows(items, allCoverage.rows, "deficit");
+    expect(allDeficit.length).toBeGreaterThan(0);
+    expect(allDeficit.every((row) => row.deficit > 0)).toBe(true);
+    expect(allDeficit.some((row) => row.sku === "MET-OC-15" && row.deficit <= 0)).toBe(false);
+
+    const draftCoverage = await warehouseCoverage([draft.id]);
+    const draftRows = buildWarehouseStockRows(items, draftCoverage.rows, "all");
+    const draftLocks = draftRows.find((row) => row.sku === "HW-LOCK-BORDER");
+    expect(draftLocks).toMatchObject({ need: 10, deficit: 7, sum: 3 * 890 });
+    const draftDeficit = buildWarehouseStockRows(items, draftCoverage.rows, "deficit");
+    expect(draftDeficit.every((row) => row.deficit > 0)).toBe(true);
+    const draftLockDeficit = draftDeficit.find((row) => row.sku === "HW-LOCK-BORDER");
+    expect(draftLockDeficit?.sum).toBe(7 * 890);
+
+    const workCoverage = await warehouseCoverage([inWork.id]);
+    const workLocks = workCoverage.rows.find((row) => row.sku === "HW-LOCK-BORDER");
+    expect(workLocks).toMatchObject({ qty: 4, deficit: 1 });
+
+    const bothCoverage = await warehouseCoverage([draft.id, inWork.id]);
+    const bothLocks = bothCoverage.rows.find((row) => row.sku === "HW-LOCK-BORDER");
+    expect(bothLocks).toMatchObject({ qty: 14, deficit: 11 });
+
+    const table = parseExport(buildWarehouseExportXlsx(draftDeficit, "deficit"));
+    const lockLine = table.find((line) => line[1] === "HW-LOCK-BORDER");
+    expect(lockLine?.[5]).toBe(10);
+    expect(lockLine?.[6]).toBe(7);
+    expect(lockLine?.[7]).toBe(890);
+    expect(lockLine?.[8]).toBe(6230);
+    expect(table[table.length - 1][0]).toBe("Итого с НДС");
+    expect(table[table.length - 1][8]).toBe(warehouseTotals(draftDeficit).viewSum);
+    expect(table.slice(1, -1).every((line) => Number(line[6]) > 0)).toBe(true);
+  });
+
+  it("для пустого склада отдаёт корректный xlsx с нулевым итогом", async () => {
     await prisma.settings.create({ data: { id: "main" } });
-    const coverage = await draftCoverage();
+    const coverage = await warehouseCoverage();
     expect(coverage.rows).toEqual([]);
-    const table = parseExport(buildCoverageExportXlsx(buildCoverageExportRows(coverage.rows, []), "deficit-drafts"));
-    expect(table[0][8]).toBe("Сумма закупки (с НДС)");
+    const table = parseExport(buildWarehouseExportXlsx(buildWarehouseStockRows([], coverage.rows, "deficit"), "deficit"));
+    expect(table[0][8]).toBe("Сумма (с НДС)");
     expect(table[table.length - 1]).toEqual(["Итого с НДС", "", "", "", "", "", "", "", 0]);
   });
 });
