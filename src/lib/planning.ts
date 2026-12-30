@@ -2,8 +2,9 @@ import { prisma } from "./prisma";
 import { calculatePlan, combineOrderPlans } from "./calc";
 import { calculateCost, type CostBreakdown } from "./cost";
 import { coverageRows, sheetsNeeded, type CoverageRow, type NeedLine } from "./warehouse";
+import { DRAFT_STATUSES, IN_WORK_STATUSES } from "./order-status";
+import type { OrderStatus, Part, Settings } from "@prisma/client";
 import type { CalcPart, CalcSettings, HardwareInput, LaserNormRow } from "./types";
-import type { Part, Settings } from "@prisma/client";
 
 export function toCalcSettings(s: Settings): CalcSettings {
   return { ...s };
@@ -294,7 +295,7 @@ export type MaterialCoverageRow = CoverageRow & {
   stockQty: number;
 };
 
-export const ACTIVE_SHORTAGE_STATUSES = ["CONFIRMED", "IN_PRODUCTION", "ASSEMBLY"] as const;
+export const ACTIVE_SHORTAGE_STATUSES = IN_WORK_STATUSES;
 
 function enrichCoverage(
   rows: CoverageRow[],
@@ -360,9 +361,9 @@ export async function orderShortages(orderId: string) {
   return rows.filter((row) => !row.ok);
 }
 
-async function activeNeed() {
+async function needForStatuses(statuses: readonly OrderStatus[]) {
   const orders = await prisma.order.findMany({
-    where: { status: { in: [...ACTIVE_SHORTAGE_STATUSES] } },
+    where: { status: { in: [...statuses] } },
     select: { id: true, number: true, status: true },
     orderBy: { number: "asc" },
   });
@@ -378,8 +379,8 @@ async function activeNeed() {
   return { orders, need: [...merged.values()] };
 }
 
-export async function activeCoverage() {
-  const { orders, need } = await activeNeed();
+async function coverageForStatuses(statuses: readonly OrderStatus[]) {
+  const { orders, need } = await needForStatuses(statuses);
   const stock = await prisma.stockItem.findMany();
   const rows = enrichCoverage(
     coverageRows(
@@ -397,7 +398,44 @@ export async function activeCoverage() {
   return { orders, rows };
 }
 
+export async function activeCoverage() {
+  return coverageForStatuses(ACTIVE_SHORTAGE_STATUSES);
+}
+
+export async function draftCoverage() {
+  return coverageForStatuses(DRAFT_STATUSES);
+}
+
 export async function activeShortages() {
   const { rows } = await activeCoverage();
   return rows.filter((row) => !row.ok);
+}
+
+export async function shopLoadForStatuses(statuses: readonly OrderStatus[]) {
+  const orders = await prisma.order.findMany({
+    where: { status: { in: [...statuses] } },
+    select: { id: true, number: true, status: true, items: { select: { qty: true } } },
+    orderBy: { number: "asc" },
+  });
+  const { calcSettings } = await loadNorms();
+  const entries: { plan: Awaited<ReturnType<typeof planOrder>>["plan"]; qty: number }[] = [];
+  let itemQty = 0;
+  for (const order of orders) {
+    itemQty += order.items.reduce((sum, item) => sum + item.qty, 0);
+    const planned = await planOrder(order.id);
+    if (planned.itemPlans.length) entries.push({ plan: planned.plan, qty: 1 });
+  }
+  return {
+    orders,
+    itemQty,
+    plan: entries.length ? combineOrderPlans(entries, calcSettings) : null,
+  };
+}
+
+export async function inWorkShopLoad() {
+  return shopLoadForStatuses(IN_WORK_STATUSES);
+}
+
+export async function draftShopLoad() {
+  return shopLoadForStatuses(DRAFT_STATUSES);
 }

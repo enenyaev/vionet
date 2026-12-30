@@ -11,7 +11,7 @@ import {
 } from "@/app/actions";
 import { planOrder, orderCoverage } from "@/lib/planning";
 import { PageTitle } from "@/components/ui";
-import { dateRu, dtRu, money, num, STAGE_LABEL, STATUS_LABEL, TASK_LABEL } from "@/lib/format";
+import { dateRu, dtRu, money, num, STATUS_LABEL, TASK_LABEL } from "@/lib/format";
 import { FilePick } from "@/components/FilePick";
 import { OrderEditForm } from "@/components/OrderEditForm";
 import { ShortageTable } from "@/components/ShortageTable";
@@ -56,7 +56,7 @@ export default async function OrderDetailPage({
     <div>
       <PageTitle
         title={order.number}
-        subtitle={`${order.client.name} · ${STATUS_LABEL[order.status]} · ${STAGE_LABEL[order.stage]}`}
+        subtitle={`${order.client.name} · ${STATUS_LABEL[order.status]}`}
         actions={canEdit ? <Link className="btn btn-secondary" href={`/orders/${order.id}/edit`}>Редактировать заказ</Link> : null}
       />
       {saved ? <div className="badge badge-ok mb-4">Изменения сохранены</div> : null}

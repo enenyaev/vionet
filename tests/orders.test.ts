@@ -1,7 +1,8 @@
 import { execSync } from "node:child_process";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OrderUpdateError, updateOrderRecord } from "../src/lib/orders";
-import { activeCoverage, orderCoverage } from "../src/lib/planning";
+import { ClientDeleteError, deleteClientRecord } from "../src/lib/clients";
+import { activeCoverage, draftCoverage, draftShopLoad, inWorkShopLoad, orderCoverage } from "../src/lib/planning";
 import { prisma } from "../src/lib/prisma";
 
 async function resetDb() {
@@ -220,5 +221,35 @@ describe("редактирование заказа и дефицит матер
     expect(activeLocks?.qty).toBe(4);
     expect(activeLocks?.deficit).toBe(1);
     expect(activeLocks?.ok).toBe(false);
+
+    const drafts = await draftCoverage();
+    expect(drafts.orders.map((o) => o.number)).toEqual(["KROSSY-KD"]);
+  });
+
+  it("считает загрузку сводки по заказам в работе и отдельно по черновикам", async () => {
+    await seedFixture();
+    const inWork = await inWorkShopLoad();
+    const drafts = await draftShopLoad();
+    expect(inWork.orders.map((o) => o.number)).toEqual(["З-2026-015"]);
+    expect(drafts.orders.map((o) => o.number)).toEqual(["KROSSY-KD"]);
+    expect(inWork.itemQty).toBe(2);
+    expect(drafts.itemQty).toBe(2);
+    expect(inWork.plan).toBeTruthy();
+    expect(drafts.plan).toBeTruthy();
+    expect(inWork.plan!.productionManHours).toBeGreaterThan(0);
+    expect(inWork.plan!.assemblyManHours).toBeGreaterThanOrEqual(0);
+    expect(drafts.plan!.production.some((s) => s.key === "assembly")).toBe(false);
+  });
+
+  it("удаляет клиента без заказов и блокирует клиента с заказами", async () => {
+    const { first } = await seedFixture();
+    const free = await prisma.client.create({ data: { name: "Свободный клиент" } });
+    await deleteClientRecord(free.id, { role: "MANAGER" });
+    expect(await prisma.client.findUnique({ where: { id: free.id } })).toBeNull();
+
+    await expect(deleteClientRecord(first.id, { role: "DIRECTOR" })).rejects.toMatchObject({
+      message: "Нельзя удалить клиента: к нему привязаны заказы (2 шт.). Сначала переназначьте клиента в этих заказах.",
+    } satisfies Partial<ClientDeleteError>);
+    expect(await prisma.client.findUnique({ where: { id: first.id } })).toBeTruthy();
   });
 });

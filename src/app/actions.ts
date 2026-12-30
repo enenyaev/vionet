@@ -26,6 +26,7 @@ import {
   requireExistingClient,
   updateOrderRecord,
 } from "@/lib/orders";
+import { ClientDeleteError, deleteClientRecord } from "@/lib/clients";
 import { sendTelegram } from "@/lib/telegram";
 import type { OrderStatus } from "@prisma/client";
 import type { PartRoute, ProductionStage, Role } from "@/lib/types";
@@ -75,6 +76,20 @@ export async function createClientAction(form: FormData) {
     },
   });
   revalidatePath("/clients");
+}
+
+export async function deleteClientAction(form: FormData) {
+  const user = await getSession();
+  let errorMessage: string | null = null;
+  try {
+    await deleteClientRecord(str(form, "clientId"), user);
+  } catch (error) {
+    errorMessage = error instanceof ClientDeleteError ? error.message : "Не удалось удалить клиента";
+  }
+  if (errorMessage) redirect(`/clients?error=${encodeURIComponent(errorMessage)}`);
+  revalidatePath("/clients");
+  revalidatePath("/orders");
+  redirect("/clients?deleted=1");
 }
 
 export async function createOrderAction(form: FormData) {
