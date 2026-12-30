@@ -28,12 +28,14 @@ export function ShortageTable({
   rows,
   needLabel,
   emptyText,
+  exportHref,
 }: {
   title: string;
   hint?: string;
   rows: MaterialCoverageRow[];
   needLabel: string;
   emptyText: string;
+  exportHref?: string;
 }) {
   const shortageCount = rows.filter((row) => !row.ok).length;
   return (
@@ -43,13 +45,20 @@ export function ShortageTable({
           <h2 className="font-bold">{title}</h2>
           {hint ? <p className="muted text-sm mt-1">{hint}</p> : null}
         </div>
-        {rows.length ? (
-          shortageCount ? (
-            <span className="badge badge-bad">нехватка по {shortageCount} поз.</span>
-          ) : (
-            <span className="badge badge-ok">Ок / в наличии</span>
-          )
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {rows.length ? (
+            shortageCount ? (
+              <span className="badge badge-bad">нехватка по {shortageCount} поз.</span>
+            ) : (
+              <span className="badge badge-ok">Ок / в наличии</span>
+            )
+          ) : null}
+          {exportHref ? (
+            <a className="btn btn-secondary" href={exportHref}>
+              Выгрузить в Excel
+            </a>
+          ) : null}
+        </div>
       </div>
       {rows.length === 0 ? (
         <p className="muted">{emptyText}</p>
