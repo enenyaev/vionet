@@ -30,7 +30,7 @@ import { ClientDeleteError, deleteClientRecord } from "@/lib/clients";
 import { ProductUpdateError, requireUniqueProductCode, updateProductRecord } from "@/lib/products";
 import { sendTelegram } from "@/lib/telegram";
 import type { OrderStatus } from "@prisma/client";
-import type { PartRoute, ProductionStage, Role } from "@/lib/types";
+import type { PartRoute, ProductionStage } from "@/lib/types";
 
 function num(form: FormData, key: string, fallback = 0) {
   const v = form.get(key);
@@ -817,5 +817,3 @@ export async function updateAssemblyPeopleAction(form: FormData) {
   revalidatePath("/norms");
   revalidatePath("/products");
 }
-
-export type { Role };

@@ -1,8 +1,8 @@
-import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { getSession, canSeeCost } from "@/lib/auth";
 import { planProduct } from "@/lib/planning";
 import { updateAssemblyPeopleAction } from "@/app/actions";
+import { CostingProductPicker } from "@/components/CostingProductPicker";
 import { Forbidden, PageTitle, Stat } from "@/components/ui";
 import { money, num } from "@/lib/format";
 
@@ -14,7 +14,10 @@ export default async function CostingPage({
   const user = await getSession();
   if (!user || !canSeeCost(user.role)) return <Forbidden />;
   const sp = await searchParams;
-  const products = await prisma.product.findMany({ orderBy: [{ code: "asc" }, { name: "asc" }] });
+  const products = await prisma.product.findMany({
+    select: { id: true, code: true, name: true },
+    orderBy: [{ code: "asc" }, { name: "asc" }],
+  });
   const productId = sp.productId || products[0]?.id;
   const selected = products.find((p) => p.id === productId);
   const qty = Math.max(1, Number(sp.qty || 1));
@@ -25,37 +28,12 @@ export default async function CostingPage({
   return (
     <div>
       <PageTitle title="Себестоимость" subtitle="Металл с отходом раскроя, краска, метизы, труд производства, труд сборки и накладные." />
-      <form className="card mb-4 grid-4">
-        <label>Артикул / изделие
-          <select name="productId" defaultValue={productId}>
-            {products.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
-          </select>
-        </label>
-        <label>Партия, шт<input name="qty" type="number" defaultValue={qty} /></label>
-        <label>Цена продажи, ₽/шт<input name="price" type="number" defaultValue={price} /></label>
-        <div className="flex items-end"><button className="btn" type="submit">Пересчитать</button></div>
-      </form>
-
-      <div className="card overflow-auto mb-4">
-        <h2 className="font-bold mb-2">Изделия</h2>
-        <table>
-          <thead>
-            <tr><th>Артикул</th><th>Название</th><th>Габарит</th><th>RAL</th></tr>
-          </thead>
-          <tbody>
-            {products.map((p) => (
-              <tr key={p.id} className={p.id === productId ? "selected-row" : undefined}>
-                <td>
-                  <Link href={`/costing?productId=${p.id}&qty=${qty}&price=${price}`}>{p.code}</Link>
-                </td>
-                <td>{p.name}</td>
-                <td>{p.dimensions}</td>
-                <td>{p.ral}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <CostingProductPicker
+        products={products}
+        selectedId={selected?.id}
+        qty={qty}
+        price={price}
+      />
 
       {planned ? (
         <>
@@ -97,7 +75,9 @@ export default async function CostingPage({
             <SectionTable title="ИТОГО Финальная сборка" rows={[planned.plan.assembly]} total={planned.plan.assembly} />
           </div>
         </>
-      ) : null}
+      ) : (
+        <div className="card muted">Нет изделий для расчёта себестоимости.</div>
+      )}
     </div>
   );
 }
